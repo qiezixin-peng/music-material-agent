@@ -1,6 +1,6 @@
 # 音乐物料 Agent
 
-项目采用语义版本号。每次非机器人提交推送到 `main` 后，GitHub Actions 会自动递增补丁版本，并同步 `pyproject.toml` 与 Python 包版本；需要发布不兼容变更时可由 Agent 使用 `scripts/bump_version.py --part minor|major` 明确升级。
+项目采用语义版本号。每次非机器人提交推送到 `main` 后，GitHub Actions 会自动递增补丁版本，并同步 `pyproject.toml`、`src/music_material_agent/__init__.py` 与 `uv.lock`；需要发布不兼容变更时可由 Agent 使用 `scripts/bump_version.py --part minor|major` 明确升级。
 
 这是一个供 Agent 调用的本机持久化项目，不绑定任何聊天窗口。项目负责五平台音乐搜索、物料采集、任务留痕、断点续跑和全量交叉复核。
 
@@ -74,6 +74,7 @@ uv run pytest
 uv run music-material-mcp
 uv run music-material mcp-http --host 127.0.0.1 --port 8766
 ./scripts/start_shared_mcp.ps1
+./scripts/start_shared_mcp.ps1 -AllowFakeIp
 ./scripts/status_shared_mcp.ps1
 ./scripts/stop_shared_mcp.ps1
 ```

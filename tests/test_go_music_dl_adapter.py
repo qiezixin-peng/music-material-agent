@@ -190,6 +190,63 @@ def test_soda_helper_download_uses_authorized_staging_contract(monkeypatch, tmp_
     assert ".." not in Path(captured["output_path"]).parts
 
 
+def test_soda_helper_download_exception_has_safe_code_and_no_exception_details(
+    monkeypatch, tmp_path: Path
+) -> None:
+    adapter = GoMusicDlAdapter(tmp_path / "state")
+    secret = "credential-that-must-not-escape"
+    monkeypatch.setattr(
+        adapter,
+        "_run_soda_helper",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError(
+                f"Authorization: Bearer {secret} Cookie: sid={secret} "
+                f"https://example.invalid/media?token={secret} {tmp_path}"
+            )
+        ),
+    )
+
+    result = adapter._download_soda_with_helper(
+        {
+            "platform_id": "1",
+            "title_raw": "title",
+            "artists_raw": "artist",
+            "backend_ref": {"source": "soda", "id": "1", "extra": {}},
+        },
+        tmp_path / "stage",
+        tmp_path / "output",
+    )
+
+    assert result["status"] == "DOWNLOAD_FAILED"
+    assert result["error_code"] == "SODA_HELPER_EXECUTION_FAILED"
+    serialized = json.dumps(result)
+    assert secret not in serialized
+    assert str(tmp_path) not in serialized
+    assert "example.invalid" not in serialized
+
+
+def test_download_media_validation_exception_is_bounded(monkeypatch, tmp_path: Path) -> None:
+    adapter = GoMusicDlAdapter(tmp_path / "state")
+    monkeypatch.setattr(
+        adapter,
+        "_download_soda_with_helper",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError(f"Cookie: hidden {tmp_path}")
+        ),
+    )
+
+    result = adapter.download(
+        {"platform_id": "1", "backend_ref": {"source": "soda", "id": "1"}},
+        tmp_path / "stage",
+        tmp_path / "output",
+    )
+
+    assert result["status"] == "DOWNLOAD_FAILED"
+    assert result["error_code"] == "SODA_DOWNLOAD_BOUNDARY_FAILED"
+    assert result["error"].endswith("download operation failed safely")
+    assert str(tmp_path) not in json.dumps(result)
+
+
 def test_instrumental_keeps_lyric_content_source_separate_from_language_source(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -218,3 +275,95 @@ def test_instrumental_keeps_lyric_content_source_separate_from_language_source(
     assert result["lyric_language_method"] == "platform_vocal_or_version"
     assert result["lyric_language"] == "zxx"
     assert result["instrumental_has_attached_lyric"] is True
+
+
+def test_helper_search_errors_and_trace_are_credential_safe(tmp_path: Path, monkeypatch) -> None:
+    adapter = GoMusicDlAdapter(tmp_path / "trace")
+    secret = "not-for-output"
+    monkeypatch.setattr(
+        adapter,
+        "_run_soda_helper",
+        lambda *args, **kwargs: {
+            "status": "SEARCH_UNAVAILABLE",
+            "error": f"Authorization: Bearer {secret} Cookie: sid={secret}",
+            "Authorization": f"Bearer {secret}",
+            "Cookie": f"sid={secret}",
+        },
+    )
+    response = adapter.search(SearchRequest(platform="soda", query="query"))
+    assert secret not in (response.error or "")
+    assert secret not in Path(response.raw_trace_path).read_text("utf-8")
+
+
+def test_helper_exception_is_credential_safe(tmp_path: Path, monkeypatch) -> None:
+    adapter = GoMusicDlAdapter(tmp_path / "trace")
+    secret = "not-for-output"
+    monkeypatch.setattr(
+        adapter,
+        "_run_soda_helper",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError(f"Cookie: sid={secret} Authorization: Bearer {secret}")
+        ),
+    )
+    response = adapter.resolve_platform_id("opaque")
+    assert secret not in (response.error or "")
+
+
+def test_soda_helper_candidate_expands_song_maker_team_fields() -> None:
+    candidate = GoMusicDlAdapter._candidate_from_helper(
+        {
+            "id": "1",
+            "name": "示例",
+            "artist": "歌手",
+            "extra": {
+                "song_maker_team": '{"composers":[{"name":"丁登音乐\\\\LvJam橙"}],"lyricists":[{"name":"词作者"}]}',
+            },
+        }
+    )
+    assert candidate["composer_raw"] == "丁登音乐\\LvJam橙"
+    assert candidate["composer_display"] == "丁登音乐 / LvJam橙"
+    assert candidate["lyricist_raw"] == "词作者"
+
+
+def test_enrich_candidate_ignores_instrumental_prompt_and_refines_cantonese(
+    tmp_path: Path, monkeypatch
+) -> None:
+    adapter = GoMusicDlAdapter(tmp_path / "trace")
+    monkeypatch.setattr(
+        adapter,
+        "_run_soda_helper",
+        lambda *args, **kwargs: {
+            "status": "OK",
+            "lyric": "[00:00.87]此歌曲为没有填词的纯音乐，请欣赏",
+        },
+    )
+    prompt_res = adapter.enrich_candidate(
+        {"platform_id": "1", "title_raw": "占有欲（Speed Up）", "vocal": 2, "artist_ids": [], "_officially_resolved": True},
+        include_share_links=False,
+        include_artist_detail=False,
+    )
+    assert prompt_res.get("lyric_language") is None
+
+    monkeypatch.setattr(
+        adapter,
+        "_run_soda_helper",
+        lambda *args, **kwargs: {
+            "status": "OK",
+            "lyric": "[00:01.00]喜欢你 那双眼动人",
+        },
+    )
+    yue_res = adapter.enrich_candidate(
+        {
+            "platform_id": "2",
+            "title_raw": "喜欢你",
+            "vocal": 1,
+            "lang_codes": ["YUE"],
+            "artist_ids": [],
+            "_officially_resolved": True,
+        },
+        include_share_links=False,
+        include_artist_detail=False,
+    )
+    assert yue_res["lyric_language"] == "yue"
+    assert yue_res["lyric_language_method"] == "unicode_script_plus_platform_code"
+    assert yue_res["lyric_language_source"] == "soda.seo_track.lyric_and_lang_codes"

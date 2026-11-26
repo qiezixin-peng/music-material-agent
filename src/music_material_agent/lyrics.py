@@ -15,7 +15,12 @@ _NO_LYRIC_PROMPTS = (
     re.compile(r"^纯音乐[，,]?请(?:您)?欣赏[。.]?$"),
     re.compile(r"^暂无歌词[。.]?$"),
 )
-_INSTRUMENTAL_TITLE = re.compile(r"(?:^|[（(\[【\s_-])(?:和声)?伴奏|纯伴奏|纯音乐|instrumental", re.I)
+_LYRIC_METADATA_LINES = (
+    re.compile(r"^(?:滚动歌词(?:[&＆和、]翻译)?|歌词|翻译)贡献者\s*[:：].*$"),
+)
+_INSTRUMENTAL_TITLE = re.compile(
+    r"(?:^|[（(\[【\s_-])(?:原版|和声|消音|纯|DJ)?伴奏|纯音乐|\binstrumental\b", re.I
+)
 _LANG_CODE_ALIASES = {
     "AR": "ar",
     "EN": "en",
@@ -38,7 +43,7 @@ def plain_lyric(timed: str) -> str:
         if _META_TAG.match(raw.strip()):
             continue
         value = _TIME_TAG.sub("", raw).strip()
-        if value and not is_no_lyric_prompt(value) and value not in lines[-1:]:
+        if value and not is_lyric_metadata_line(value) and value not in lines[-1:]:
             lines.append(value)
     return "\n".join(lines)
 
@@ -46,6 +51,15 @@ def plain_lyric(timed: str) -> str:
 def is_no_lyric_prompt(value: str) -> bool:
     normalized = re.sub(r"\s+", "", str(value or "")).strip()
     return bool(normalized and any(pattern.fullmatch(normalized) for pattern in _NO_LYRIC_PROMPTS))
+
+
+def is_lyric_metadata_line(value: str) -> bool:
+    normalized = re.sub(r"\s+", "", str(value or "")).strip()
+    if not normalized:
+        return False
+    return is_no_lyric_prompt(normalized) or any(
+        pattern.fullmatch(normalized) for pattern in _LYRIC_METADATA_LINES
+    )
 
 
 def is_instrumental_track(*, title: str | None = None, vocal: Any = None) -> bool:
@@ -80,9 +94,33 @@ def language_from_platform_codes(codes: Any) -> dict[str, Any]:
     }
 
 
+def refine_language_with_platform_codes(
+    detected: dict[str, Any], codes: Any
+) -> dict[str, Any]:
+    """Use platform lang_codes to resolve undetermined or Cantonese lyrics."""
+    platform_language = language_from_platform_codes(codes)
+    primary = str((detected or {}).get("lyric_language") or "").strip()
+    if not primary or primary == "und":
+        return platform_language or dict(detected or {})
+    platform_langs = platform_language.get("lyric_languages") or []
+    if primary == "zh-Hans" and "yue" in platform_langs:
+        merged_langs = ["yue"] + [
+            language
+            for language in (detected.get("lyric_languages") or [])
+            if language not in {"zh-Hans", "yue"}
+        ]
+        return {
+            **detected,
+            "lyric_language": "yue",
+            "lyric_languages": merged_langs,
+            "lyric_language_method": "unicode_script_plus_platform_code",
+        }
+    return dict(detected)
+
+
 def detect_lyric_language(text: str) -> dict[str, Any]:
     """Deterministic script analysis suitable for an auditable batch pipeline."""
-    value = plain_lyric(text) or text
+    value = plain_lyric(text)
     counts = {
         "zh": len(re.findall(r"[\u3400-\u9fff]", value)),
         "ja": len(re.findall(r"[\u3040-\u30ff]", value)),
@@ -207,10 +245,11 @@ def fetch_platform_lyric(platform: str, identifier: str) -> dict[str, Any]:
     if not timed.strip():
         return {}
     plain = plain_lyric(timed)
+    detected = detect_lyric_language(plain) if plain else {}
     return {
         "lyric": timed,
         "lyric_timed": timed,
         "lyric_plain": plain,
         "lyric_source": source,
-        **detect_lyric_language(plain or timed),
+        **detected,
     }

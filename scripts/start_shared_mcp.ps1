@@ -1,3 +1,7 @@
+﻿param(
+    [switch]$AllowFakeIp
+)
+
 $ErrorActionPreference = "Stop"
 
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -9,17 +13,52 @@ $stdoutLog = Join-Path $logDir "stdout.log"
 $stderrLog = Join-Path $logDir "stderr.log"
 $port = 8766
 
+if ($AllowFakeIp) {
+    $env:MUSIC_MATERIAL_ALLOW_FAKE_IP = "1"
+}
+$allowFakeIpEnabled = $AllowFakeIp.IsPresent -or (
+    $env:MUSIC_MATERIAL_ALLOW_FAKE_IP -and $env:MUSIC_MATERIAL_ALLOW_FAKE_IP -match '^(?i:1|true|yes|on)$'
+)
+
 if (-not (Test-Path -LiteralPath $pythonExe -PathType Leaf)) {
     throw "Virtual environment Python is missing: $pythonExe"
 }
 
 $listener = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
 if ($listener) {
+    $existingState = if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
+        Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json
+    } else {
+        $null
+    }
+    $existingAllowFakeIp = if (
+        $existingState -and
+        $null -ne $existingState.PSObject.Properties["allow_fake_ip"] -and
+        $null -ne $existingState.allow_fake_ip
+    ) {
+        [bool]$existingState.allow_fake_ip
+    } else {
+        $null
+    }
+    $requestedAllowFakeIp = [bool]$allowFakeIpEnabled
+    $mismatch = if ($null -eq $existingAllowFakeIp) {
+        $requestedAllowFakeIp
+    } else {
+        $existingAllowFakeIp -ne $requestedAllowFakeIp
+    }
     [pscustomobject]@{
         status = "ALREADY_RUNNING"
         port = $port
         pid = $listener[0].OwningProcess
         endpoint = "http://127.0.0.1:$port/mcp"
+        allow_fake_ip = $existingAllowFakeIp
+        requested_allow_fake_ip = $requestedAllowFakeIp
+        settings_applied = (-not $mismatch)
+        warning = if ($mismatch) {
+            "Shared MCP is already running; requested parameters were not applied. Run scripts/stop_shared_mcp.ps1 before restarting to apply new settings."
+        } else {
+            $null
+        }
     } | ConvertTo-Json
     exit 0
 }
@@ -54,6 +93,7 @@ $state = [pscustomobject]@{
     executable = $pythonExe
     project_root = $projectRoot
     endpoint = "http://127.0.0.1:$port/mcp"
+    allow_fake_ip = [bool]$allowFakeIpEnabled
     stdout_log = $stdoutLog
     stderr_log = $stderrLog
 }

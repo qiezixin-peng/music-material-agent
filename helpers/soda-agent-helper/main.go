@@ -216,15 +216,8 @@ func resolveAlbumMetadata(platform string, albumID string) response {
 	date := normalizeAlbumDate(dateValue)
 	company := strings.TrimSpace(extra["company"])
 	companyKind := "platform_company"
-	if company == "" && platform == "soda" {
-		description := strings.TrimSpace(album.Description)
-		if marker := strings.LastIndex(description, "©"); marker >= 0 {
-			company = strings.TrimSpace(description[marker+len("©"):])
-			companyKind = "copyright_notice"
-		} else if marker := strings.LastIndex(description, "℗"); marker >= 0 {
-			company = strings.TrimSpace(description[marker+len("℗"):])
-			companyKind = "phonographic_copyright_notice"
-		}
+	if platform == "soda" {
+		company, companyKind = extractSodaAlbumCompany(extra, album.Description)
 	}
 	metadata := &albumMetadata{
 		Platform: platform, AlbumID: albumID, AlbumName: strings.TrimSpace(album.Name),
@@ -298,6 +291,39 @@ func resolve(client *soda.Soda, input *songInput) response {
 	return response{Status: "OK", Candidates: []candidate{item}}
 }
 
+// extractSodaAlbumCompany normalizes Soda's copyright footer lines and company field
+// so track enrichment and album metadata behave identically.
+func extractSodaAlbumCompany(extra map[string]string, description string) (string, string) {
+	desc := strings.TrimSpace(description)
+	if desc != "" {
+		cIdx := strings.LastIndex(desc, "©")
+		pIdx := strings.LastIndex(desc, "℗")
+		if cIdx >= 0 || pIdx >= 0 {
+			markerIdx := cIdx
+			markerLen := len("©")
+			kind := "copyright_notice"
+			if pIdx >= cIdx {
+				markerIdx = pIdx
+				markerLen = len("℗")
+				kind = "phonographic_copyright_notice"
+			}
+			cleaned := strings.TrimSpace(strings.TrimLeft(desc[markerIdx+markerLen:], " \t\r\n©℗"))
+			if cleaned != "" {
+				return cleaned, kind
+			}
+		}
+	}
+	if extra != nil {
+		if company := strings.TrimSpace(extra["company"]); company != "" {
+			return company, "platform_company"
+		}
+	}
+	if desc != "" && !strings.Contains(desc, "发行时间") {
+		return desc, "platform_company"
+	}
+	return "", ""
+}
+
 // enrichCandidateFromAlbum follows the album ID exposed by the official track
 // response.  Soda renders the release date and copyright/issuing company on the
 // album detail page, not on the track search card.
@@ -315,25 +341,10 @@ func enrichCandidateFromAlbum(client *soda.Soda, item *candidate) {
 			strings.TrimSpace(album.Extra["release_date"]), 10, 64,
 		)
 	}
-	description := strings.TrimSpace(album.Description)
-	if description == "" {
-		return
-	}
-	if marker := strings.LastIndex(description, "©"); marker >= 0 {
-		item.ReleaseCompanyRaw = strings.TrimSpace(description[marker+len("©"):])
-		item.ReleaseCompanyKind = "copyright_notice"
-		return
-	}
-	if marker := strings.LastIndex(description, "℗"); marker >= 0 {
-		item.ReleaseCompanyRaw = strings.TrimSpace(description[marker+len("℗"):])
-		item.ReleaseCompanyKind = "phonographic_copyright_notice"
-		return
-	}
-	// music-lib uses the platform's album company as Description when the page
-	// has no explicit PC footer lines. Avoid treating a date-only line as a label.
-	if !strings.Contains(description, "发行时间") {
-		item.ReleaseCompanyRaw = description
-		item.ReleaseCompanyKind = "platform_company"
+	company, kind := extractSodaAlbumCompany(album.Extra, album.Description)
+	if company != "" {
+		item.ReleaseCompanyRaw = company
+		item.ReleaseCompanyKind = kind
 	}
 }
 
@@ -429,19 +440,74 @@ func download(client *soda.Soda, input *songInput, stagingRoot string, outputPat
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return response{Status: "DOWNLOAD_FAILED", Error: safeError(err)}
 	}
+	if _, statErr := os.Lstat(abs); statErr == nil {
+		return response{Status: "INVALID_REQUEST", Error: "output_path already exists"}
+	} else if !os.IsNotExist(statErr) {
+		return response{Status: "INVALID_REQUEST", Error: safeError(statErr)}
+	}
+	tempDir, err := os.MkdirTemp(filepath.Dir(abs), ".soda-download-")
+	if err != nil {
+		return response{Status: "DOWNLOAD_FAILED", Error: safeError(err)}
+	}
+	defer os.RemoveAll(tempDir)
+	temporary := filepath.Join(tempDir, "payload.part")
+	created, err := os.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return response{Status: "DOWNLOAD_FAILED", Error: safeError(err)}
+	}
+	if err := created.Close(); err != nil {
+		return response{Status: "DOWNLOAD_FAILED", Error: safeError(err)}
+	}
 	song := &model.Song{
 		ID: input.ID, Name: input.Name, Artist: input.Artist, Album: input.Album,
 		AlbumID: input.AlbumID, Duration: input.Duration, Source: "soda",
 		Cover: input.Cover, Extra: input.Extra,
 	}
-	if err := client.Download(song, abs); err != nil {
+	if err := client.Download(song, temporary); err != nil {
 		return response{Status: "DOWNLOAD_FAILED", Error: safeError(err)}
 	}
-	info, err := os.Stat(abs)
+	tempInfo, err := secureRegularFile(temporary, 1)
 	if err != nil {
 		return response{Status: "DOWNLOAD_FAILED", Error: safeError(err)}
 	}
-	return response{Status: "DOWNLOADED", Path: abs, Bytes: info.Size()}
+	rechecked, err := authorizedStagingPath(stagingRoot, outputPath)
+	if err != nil || rechecked != abs {
+		return response{Status: "DOWNLOAD_FAILED", Error: "staging destination changed during download"}
+	}
+	// A hard-link install is atomic and, unlike Rename on Unix, never replaces an
+	// existing destination. The private temporary name is removed immediately.
+	finalInfo, err := atomicInstallDownloadedFile(stagingRoot, outputPath, temporary, tempInfo)
+	if err != nil {
+		return response{Status: "DOWNLOAD_FAILED", Error: safeError(err)}
+	}
+	return response{Status: "DOWNLOADED", Path: abs, Bytes: finalInfo.Size()}
+}
+
+func secureRegularFile(path string, expectedLinks uint64) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || fileIsReparsePoint(info) {
+		return nil, errors.New("download path is not a regular non-reparse file")
+	}
+	opened, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer opened.Close()
+	handleInfo, err := opened.Stat()
+	if err != nil || !os.SameFile(info, handleInfo) {
+		return nil, errors.New("download file changed during verification")
+	}
+	links, err := fileLinkCount(opened, handleInfo)
+	if err != nil {
+		return nil, err
+	}
+	if links != expectedLinks {
+		return nil, fmt.Errorf("unexpected hard-link count: %d", links)
+	}
+	return handleInfo, nil
 }
 
 func safeError(err error) string {

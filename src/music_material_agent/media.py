@@ -18,10 +18,15 @@ def find_media_binary(name: str) -> str | None:
     if link.is_file():
         return str(link)
     packages = local / "Microsoft" / "WinGet" / "Packages"
-    if packages.is_dir():
-        matches = sorted(packages.glob(f"**/{name}.exe"), reverse=True)
-        if matches:
-            return str(matches[0])
+    try:
+        if packages.is_dir():
+            matches = sorted(packages.glob(f"**/{name}.exe"), reverse=True)
+            if matches:
+                return str(matches[0])
+    except OSError:
+        # Sandboxed runtimes may expose LOCALAPPDATA while denying WinGet's
+        # package tree. Treat that optional discovery path as unavailable.
+        pass
     return None
 
 

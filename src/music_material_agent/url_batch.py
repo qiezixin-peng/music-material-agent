@@ -14,9 +14,10 @@ from .adapters.platform_links import identify_music_url
 from .adapters.scrapling_evidence import safe_url_for_trace
 from .url_collection import collect_music_url
 from .util import canonical_json
+from .url_safety import safe_error, sanitize_returned_urls
 
 
-_CACHE_SCHEMA = 1
+_CACHE_SCHEMA = 2
 _BATCH_FINGERPRINT_VERSION = 1
 _SUCCESSFUL_STATUSES = frozenset({"OK", "DELISTED_OR_UNAVAILABLE"})
 _FAILURE_STATUSES = frozenset({"SEARCH_UNAVAILABLE", "AUTH_REQUIRED", "RATE_LIMITED"})
@@ -57,6 +58,7 @@ class MusicUrlCache:
         return value if isinstance(value, dict) else None
 
     def put(self, key: str, value: dict[str, Any], *, ttl_s: int) -> None:
+        value = sanitize_returned_urls(value)
         now = time.time()
         with self._connect() as connection:
             connection.execute(
@@ -149,6 +151,7 @@ def collect_music_urls_batch(
     batch_id: str | None = None,
     ttl_s: int = 86400,
     force_refresh: bool = False,
+    retry_failed: bool = True,
     max_workers: int = 4,
     include_share_links: bool = False,
     include_artist_detail: bool = False,
@@ -192,12 +195,14 @@ def collect_music_urls_batch(
         if item_path.is_file() and not force_refresh:
             try:
                 resumed = json.loads(item_path.read_text(encoding="utf-8"))
+                resumed_status = str(resumed.get("status") or "") if isinstance(resumed, dict) else ""
                 if (
                     isinstance(resumed, dict)
                     and resumed.get("input_index") == index
                     and resumed.get("request_key") == request_key
                     and resumed.get("batch_fingerprint") == batch_fingerprint
                     and resumed.get("fingerprint_version") == _BATCH_FINGERPRINT_VERSION
+                    and (resumed_status in _SUCCESSFUL_STATUSES or not retry_failed)
                 ):
                     resumed["resume_hit"] = True
                     return index, resumed
@@ -205,6 +210,12 @@ def collect_music_urls_batch(
                 pass
         try:
             cached = None if force_refresh else cache.get(request_key)
+            if (
+                cached is not None
+                and retry_failed
+                and str(cached.get("status") or "") not in _SUCCESSFUL_STATUSES
+            ):
+                cached = None
             if cached is not None:
                 result = {**cached, "input_index": index, "request_key": request_key, "cache_hit": True}
             else:
@@ -216,8 +227,11 @@ def collect_music_urls_batch(
                 )
                 result = {**collected, "input_index": index, "request_key": request_key, "cache_hit": False}
                 status = str(collected.get("status") or "")
-                effective_ttl = min(ttl_s, 300) if status in {"SEARCH_PARTIAL", "SEARCH_UNAVAILABLE"} else ttl_s
-                cache.put(request_key, collected, ttl_s=effective_ttl)
+                if status in _SUCCESSFUL_STATUSES:
+                    effective_ttl = (
+                        min(ttl_s, 3600) if status == "DELISTED_OR_UNAVAILABLE" else ttl_s
+                    )
+                    cache.put(request_key, collected, ttl_s=effective_ttl)
         except Exception as error:
             try:
                 trace_url = safe_url_for_trace(str(raw_url))
@@ -228,11 +242,12 @@ def collect_music_urls_batch(
                 "request_key": request_key,
                 "input_url": trace_url,
                 "status": "SEARCH_PARTIAL",
-                "error": f"{type(error).__name__}: {error}"[:500],
+                "error": safe_error(error),
                 "cache_hit": False,
             }
         result["batch_fingerprint"] = batch_fingerprint
         result["fingerprint_version"] = _BATCH_FINGERPRINT_VERSION
+        result = sanitize_returned_urls(result)
         _atomic_json(item_path, result)
         return index, result
 

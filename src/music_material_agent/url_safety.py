@@ -26,7 +26,16 @@ def sanitize_url(value: str) -> str:
 
 def sanitize_returned_urls(value: Any, *, key: str = "") -> Any:
     if isinstance(value, Mapping):
-        return {item_key: sanitize_returned_urls(item, key=str(item_key)) for item_key, item in value.items()}
+        result: dict[Any, Any] = {}
+        for item_key, item in value.items():
+            normalized = str(item_key).casefold().replace("_", "-")
+            if normalized in {"authorization", "proxy-authorization", "cookie", "set-cookie"}:
+                result[item_key] = "[REDACTED]"
+            elif "error" in normalized and isinstance(item, str):
+                result[item_key] = safe_error(item)
+            else:
+                result[item_key] = sanitize_returned_urls(item, key=str(item_key))
+        return result
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
         return [sanitize_returned_urls(item, key=key) for item in value]
     if isinstance(value, str):
@@ -37,8 +46,31 @@ def sanitize_returned_urls(value: Any, *, key: str = "") -> Any:
 
 
 _URL_IN_TEXT = re.compile(r"https?://[^\s<>'\"]+", re.IGNORECASE)
+_HEADER_SECRET = re.compile(
+    r"(?im)\b(authorization|proxy-authorization|cookie|set-cookie)\s*:\s*[^\r\n]+"
+)
+_NAMED_SECRET = re.compile(
+    r"(?i)\b(token|password|secret|api[_-]?key|access[_-]?key|credential|signature)"
+    r"(\s*[=:]\s*)[^\s,;]+"
+)
 
 
 def sanitize_text_urls(value: str) -> str:
     """Redact credentials in URLs embedded in otherwise human-readable text."""
-    return _URL_IN_TEXT.sub(lambda match: sanitize_url(match.group(0)), str(value))
+    def replace_url(match: re.Match[str]) -> str:
+        try:
+            return sanitize_url(match.group(0))
+        except ValueError:
+            return "[REDACTED URL]"
+
+    return _URL_IN_TEXT.sub(replace_url, str(value))
+
+
+def safe_error(error: BaseException | str, *, limit: int = 500) -> str:
+    """Map arbitrary exceptions to a bounded, persistable, credential-safe string."""
+    kind = type(error).__name__ if isinstance(error, BaseException) else "Error"
+    message = str(error).strip() or "operation failed"
+    message = _HEADER_SECRET.sub(lambda match: f"{match.group(1)}: [REDACTED]", message)
+    message = _NAMED_SECRET.sub(r"\1\2[REDACTED]", message)
+    message = sanitize_text_urls(message)
+    return f"{kind}: {message}"[: max(1, int(limit))]

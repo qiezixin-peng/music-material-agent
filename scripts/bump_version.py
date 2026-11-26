@@ -7,6 +7,9 @@ import re
 
 PROJECT_VERSION = re.compile(r'(?m)^version = "(\d+)\.(\d+)\.(\d+)"\s*$')
 PACKAGE_VERSION = re.compile(r'(?m)^__version__ = "(\d+)\.(\d+)\.(\d+)"\s*$')
+UV_LOCK_PACKAGE_VERSION = re.compile(
+    r'(?m)(^\[\[package\]\]\r?\nname = "music-material-agent"\r?\nversion = ")(\d+\.\d+\.\d+)(")'
+)
 
 
 def bump_semver(version: str, part: str = "patch") -> str:
@@ -44,6 +47,17 @@ def update_project_version(root: Path, part: str = "patch") -> tuple[str, str]:
         PACKAGE_VERSION.sub(f'__version__ = "{next_version}"', package, count=1),
         encoding="utf-8",
     )
+    uv_lock_path = root / "uv.lock"
+    if uv_lock_path.is_file():
+        with uv_lock_path.open("r", encoding="utf-8", newline="") as handle:
+            uv_lock = handle.read()
+        updated_lock, replacements = UV_LOCK_PACKAGE_VERSION.subn(
+            rf"\g<1>{next_version}\g<3>", uv_lock, count=1
+        )
+        if replacements != 1:
+            raise RuntimeError("Could not find music-material-agent version in uv.lock")
+        with uv_lock_path.open("w", encoding="utf-8", newline="") as handle:
+            handle.write(updated_lock)
     return current, next_version
 
 

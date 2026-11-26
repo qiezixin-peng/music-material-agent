@@ -21,3 +21,18 @@ func TestSodaTrackJSONMapsNativeFieldsAndZeroStats(t *testing.T) {
 		t.Fatalf("zero values were not preserved: %#v", extra)
 	}
 }
+
+func TestParseSodaShareAlbumPagePreservesCompanyAndPCLines(t *testing.T) {
+	raw := []byte(`<html><script>_ROUTER_DATA = {"loaderData":{"album_page":{"albumInfo":{"id":"123","name":"Album","company":"抖音音乐","pclines":["© ℗ 示例公司"],"count_tracks":1},"trackList":[{"id":"1","name":"Track","vocal":1}]}}};</script></html>`)
+	page, err := parseSodaShareAlbumPage(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := page.LoaderData.AlbumPage.AlbumInfo
+	if info.Company != "抖音音乐" {
+		t.Fatalf("Company = %q, want %q", info.Company, "抖音音乐")
+	}
+	if len(info.PCLines) != 1 || info.PCLines[0] != "© ℗ 示例公司" {
+		t.Fatalf("PCLines = %#v", info.PCLines)
+	}
+}

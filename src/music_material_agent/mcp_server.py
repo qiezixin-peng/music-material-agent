@@ -189,7 +189,10 @@ def inspect_music_page(url: str, job_id: str | None = None) -> dict[str, Any]:
         evidence_dir = service.paths.trace_dir(job_id) / "raw" / "scrapling"
     else:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        evidence_dir = service.paths.temp_root / f"音乐网页证据-{stamp}-{uuid4().hex[:8]}"
+        day = datetime.now().strftime("%Y%m%d")
+        evidence_dir = (
+            service.paths.temp_root / f"音乐网页证据-{day}" / f"{stamp}-{uuid4().hex[:8]}"
+        )
     return ScraplingEvidenceCollector(evidence_dir).inspect(url)
 
 
@@ -230,6 +233,7 @@ def collect_music_urls_batch(
     batch_id: str | None = None,
     ttl_s: int = 86400,
     force_refresh: bool = False,
+    retry_failed: bool = True,
     max_workers: int = 4,
     include_share_links: bool = False,
     include_artist_detail: bool = False,
@@ -246,6 +250,7 @@ def collect_music_urls_batch(
         batch_id=batch_id,
         ttl_s=ttl_s,
         force_refresh=force_refresh,
+        retry_failed=retry_failed,
         max_workers=max_workers,
         include_share_links=include_share_links,
         include_artist_detail=include_artist_detail,

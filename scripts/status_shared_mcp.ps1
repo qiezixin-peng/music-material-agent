@@ -13,6 +13,7 @@ $state = if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
 [pscustomobject]@{
     status = if ($listener) { "RUNNING" } else { "STOPPED" }
     endpoint = "http://127.0.0.1:$port/mcp"
+    allow_fake_ip = if ($state -and $null -ne $state.PSObject.Properties["allow_fake_ip"] -and $null -ne $state.allow_fake_ip) { [bool]$state.allow_fake_ip } else { $null }
     listening_pid = if ($listener) { $listener[0].OwningProcess } else { $null }
     recorded_server_pid = if ($state) { $state.server_pid } else { $null }
     launcher_pid = if ($state) { $state.launcher_pid } else { $null }

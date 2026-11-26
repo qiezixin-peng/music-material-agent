@@ -20,6 +20,12 @@ from .adapters.entity_metadata import (
     normalize_album_metadata,
 )
 from .album_collection import collect_album_tracks, song_maker_fields
+from .lyrics import (
+    is_instrumental_track,
+    language_from_platform_codes,
+    refine_language_with_platform_codes,
+)
+from .url_safety import safe_error, sanitize_returned_urls
 from .metadata_quality import annotate_release_company
 
 
@@ -123,8 +129,42 @@ def collect_music_url(
                         for key, value in song_maker_fields(maker).items():
                             if candidate.get(key) in (None, "", []):
                                 candidate[key] = value
+                        if is_instrumental_track(
+                            title=str(candidate.get("title_raw") or ""),
+                            vocal=candidate.get("vocal"),
+                        ):
+                            if candidate.get("lyric") or candidate.get("lyric_plain"):
+                                candidate["instrumental_has_attached_lyric"] = True
+                            candidate.update(
+                                {
+                                    "is_instrumental": True,
+                                    "lyric_language": "zxx",
+                                    "lyric_languages": [],
+                                    "lyric_language_confidence": 1.0,
+                                    "lyric_language_method": "platform_vocal_or_version",
+                                    "lyric_language_source": "soda.track_info.vocal_or_title",
+                                }
+                            )
+                        elif candidate.get("lyric_language") in (None, "", "und"):
+                            fallback = language_from_platform_codes(candidate.get("lang_codes"))
+                            candidate.update(fallback)
+                            if fallback.get("lyric_language"):
+                                candidate["lyric_language_source"] = "soda.track_info.lang_codes"
+                        elif candidate.get("lyric_language") == "zh-Hans" and candidate.get("lang_codes"):
+                            refined = refine_language_with_platform_codes(
+                                {
+                                    "lyric_language": candidate.get("lyric_language"),
+                                    "lyric_languages": candidate.get("lyric_languages") or [],
+                                    "lyric_language_confidence": candidate.get("lyric_language_confidence"),
+                                    "lyric_language_method": candidate.get("lyric_language_method"),
+                                },
+                                candidate.get("lang_codes"),
+                            )
+                            if refined.get("lyric_language") != candidate.get("lyric_language"):
+                                candidate.update(refined)
+                                candidate["lyric_language_source"] = "soda.seo_track.lyric_and_lang_codes"
         except Exception as error:
-            result["native_error"] = f"{type(error).__name__}: {error}"[:500]
+            result["native_error"] = safe_error(error)
     elif entity_type == "album":
         try:
             helper = GoMusicDlAdapter(trace / "native")
@@ -142,15 +182,21 @@ def collect_music_url(
                 result["data"] = normalize_album_metadata(platform, identifier, metadata)
                 result["status"] = "OK"
         except Exception as error:
-            result["native_error"] = f"{type(error).__name__}: {error}"[:500]
+            result["native_error"] = safe_error(error)
 
     if str(resolved_input_url).casefold().startswith(("http://", "https://")):
         try:
+            page_fetch_url = resolved_input_url
+            if platform == "soda" and identifier.isdigit():
+                if entity_type == "song":
+                    page_fetch_url = f"https://music.douyin.com/qishui/share/track?track_id={identifier}"
+                elif entity_type == "album":
+                    page_fetch_url = f"https://music.douyin.com/qishui/share/album?album_id={identifier}"
             page = None
             last_error: Exception | None = None
             for attempt in range(2):
                 try:
-                    page = ScraplingEvidenceCollector(trace / "page").inspect(resolved_input_url)
+                    page = ScraplingEvidenceCollector(trace / "page").inspect(page_fetch_url)
                     break
                 except Exception as error:
                     last_error = error
@@ -167,6 +213,7 @@ def collect_music_url(
                 and not page_metadata.get("soda_track_id")
                 and (
                     bool(page_metadata.get("soda_placeholder_title"))
+                    or page_metadata.get("soda_status_code") not in (None, 0)
                     or str(page_metadata.get("title_raw") or "").strip()
                     in {"《-》@汽水音乐", "《-》 @汽水音乐", "-"}
                 )
@@ -179,7 +226,16 @@ def collect_music_url(
                     "snapshot_path": page["snapshot_path"],
                 }
             )
-            if entity_type == "artist":
+            if soda_placeholder:
+                result["status"] = "DELISTED_OR_UNAVAILABLE"
+                result["data"] = {
+                    "platform": platform,
+                    "entity_type": entity_type,
+                    "platform_id": identifier,
+                    "title_raw": None,
+                    "canonical_url": page_metadata.get("canonical_url") or page.get("final_url"),
+                }
+            if entity_type == "artist" and not soda_placeholder:
                 try:
                     if not include_artist_detail:
                         raise RuntimeError("artist detail disabled by caller")
@@ -194,7 +250,7 @@ def collect_music_url(
                     result["status"] = "OK"
                 except Exception as error:
                     if include_artist_detail:
-                        result["native_error"] = f"{type(error).__name__}: {error}"[:500]
+                        result["native_error"] = safe_error(error)
             elif entity_type == "album" and isinstance(result.get("data"), dict):
                 try:
                     album_data, album_evidence = enrich_album_artist_ids(
@@ -207,8 +263,8 @@ def collect_music_url(
                     result["data"] = album_data
                     result["evidence"].extend(album_evidence)
                 except Exception as error:
-                    result["album_artist_error"] = f"{type(error).__name__}: {error}"[:500]
-            if platform == "soda" and entity_type in {"song", "album", "artist"}:
+                    result["album_artist_error"] = safe_error(error)
+            if platform == "soda" and entity_type in {"song", "album", "artist"} and not soda_placeholder:
                 if entity_type == "song":
                     metadata = page.get("metadata") if isinstance(page.get("metadata"), dict) else {}
                     credit_fields = {
@@ -216,23 +272,42 @@ def collect_music_url(
                         for key in (
                             "lyricist_raw",
                             "lyricists_raw",
+                            "lyricist_display",
                             "composer_raw",
                             "composers_raw",
+                            "composer_display",
+                            "is_instrumental",
                             "lyric_language",
                             "lyric_languages",
                             "lyric_language_confidence",
                             "lyric_language_method",
+                            "lyric_language_source",
                             "lyric_source",
                             "collect_count",
                             "comment_count",
                             "share_count",
                         )
-                        if key in metadata and metadata.get(key) not in ("", [])
+                        if key in metadata and metadata.get(key) not in (None, "", [])
                     }
                     if credit_fields:
                         data = result.get("data") if isinstance(result.get("data"), dict) else {}
+                        instrumental_override = (
+                            metadata.get("is_instrumental") is True
+                            and data.get("lyric_language") != "zxx"
+                        )
                         for key, value in credit_fields.items():
-                            if data.get(key) in (None, "", []):
+                            if (
+                                instrumental_override
+                                and key
+                                in {
+                                    "is_instrumental",
+                                    "lyric_language",
+                                    "lyric_languages",
+                                    "lyric_language_confidence",
+                                    "lyric_language_method",
+                                    "lyric_language_source",
+                                }
+                            ) or data.get(key) in (None, "", []):
                                 data[key] = value
                         result["data"] = data
                         result["evidence"].append(
@@ -260,11 +335,9 @@ def collect_music_url(
                         result["evidence"].append(share["evidence"])
                 except Exception as error:
                     if include_share_links:
-                        result["share_link_error"] = f"{type(error).__name__}: {error}"[:500]
-            if result.get("status") == "IDENTIFIED" and entity_type != "song":
+                        result["share_link_error"] = safe_error(error)
+            if result.get("status") == "IDENTIFIED" and entity_type != "song" and not soda_placeholder:
                 result["status"] = "OK"
-            elif soda_placeholder:
-                result["status"] = "DELISTED_OR_UNAVAILABLE"
             if platform == "kugou" and entity_type == "song":
                 html_text = Path(page["snapshot_path"]).read_text(
                     encoding="utf-8", errors="replace"
@@ -343,7 +416,7 @@ def collect_music_url(
                     "canonical_url": metadata.get("canonical_url") or page.get("final_url"),
                 }
         except Exception as error:
-            result["page_error"] = f"{type(error).__name__}: {error}"[:500]
+            result["page_error"] = safe_error(error)
     else:
         # Soda's artist homepage is a native-client route. Its identity comes
         # from the installed client's router, not from an invented public URL.
@@ -363,7 +436,7 @@ def collect_music_url(
                     if share.get("evidence"):
                         result["evidence"].append(share["evidence"])
             except Exception as error:
-                result["native_error"] = f"{type(error).__name__}: {error}"[:500]
+                result["native_error"] = safe_error(error)
         if "data" not in result:
             result["data"] = {
                 "platform": platform,
@@ -375,7 +448,12 @@ def collect_music_url(
             {"kind": "installed_client_route", "route": "/artist/:id"}
         )
         result["status"] = "OK"
-    if include_share_links and platform == "soda" and isinstance(result.get("data"), dict):
+    if (
+        include_share_links
+        and platform == "soda"
+        and result.get("status") != "DELISTED_OR_UNAVAILABLE"
+        and isinstance(result.get("data"), dict)
+    ):
         data = result["data"]
         short_field = f"{entity_type}_short_share_url"
         if not data.get(short_field):
@@ -391,9 +469,9 @@ def collect_music_url(
                 if share.get("evidence"):
                     result["evidence"].append(share["evidence"])
             except Exception as error:
-                result["share_link_error"] = f"{type(error).__name__}: {error}"[:500]
+                result["share_link_error"] = safe_error(error)
     if result.get("status") == "IDENTIFIED":
         result["status"] = "SEARCH_PARTIAL"
     if isinstance(result.get("data"), dict):
         annotate_release_company(result["data"])
-    return result
+    return sanitize_returned_urls(result)

@@ -22,9 +22,10 @@ from .musicdl_enrichment import normalize_release_date
 from .platform_links import add_platform_links
 from .soda_share import get_soda_share_links
 from ..media import inspect_media_file
-from ..metadata_quality import annotate_release_company
+from ..metadata_quality import annotate_release_company, song_maker_fields
 from ..paths import ProjectPaths
 from ..searching.planner import split_artists
+from ..url_safety import safe_error, sanitize_returned_urls
 
 
 DEFAULT_EXE = Path(r"D:\三喜\工具\go-music-dl\music-dl.exe")
@@ -78,7 +79,10 @@ def _sanitize_helper_result_for_trace(result: dict[str, Any]) -> dict[str, Any]:
         candidates[-1]["extra"] = _safe_soda_extra(raw.get("extra"))
     if candidates:
         sanitized["candidates"] = candidates
-    return sanitized
+    for key, value in list(sanitized.items()):
+        if "error" in str(key).casefold() and value is not None:
+            sanitized[key] = safe_error(str(value))
+    return sanitize_returned_urls(sanitized)
 
 
 def read_soda_client_cookie() -> tuple[str, int]:
@@ -269,7 +273,7 @@ class GoMusicDlAdapter:
                 status="SEARCH_UNAVAILABLE",
                 candidates=[],
                 exhaustive=False,
-                error=f"{type(error).__name__}: {error}"[:500],
+                error=safe_error(error),
             )
 
     def _run_soda_helper(self, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
@@ -321,7 +325,7 @@ class GoMusicDlAdapter:
                     status=str(result.get("status") or "SEARCH_UNAVAILABLE"),
                     candidates=[],
                     exhaustive=False,
-                    error=str(result.get("error") or "Soda helper search failed")[:500],
+                    error=safe_error(result.get("error") or "Soda helper search failed"),
                     raw_trace_path=str(snapshot),
                 )
             candidates = []
@@ -353,7 +357,7 @@ class GoMusicDlAdapter:
                 status="SEARCH_UNAVAILABLE",
                 candidates=[],
                 exhaustive=False,
-                error=f"{type(error).__name__}: {error}"[:500],
+                error=safe_error(error),
             )
 
     @staticmethod
@@ -399,10 +403,7 @@ class GoMusicDlAdapter:
             except (json.JSONDecodeError, TypeError):
                 candidate["lang_codes"] = [extra["lang_codes"]]
         if extra.get("song_maker_team"):
-            try:
-                candidate["song_maker_team"] = json.loads(extra["song_maker_team"])
-            except (json.JSONDecodeError, TypeError):
-                candidate["song_maker_team_raw"] = extra["song_maker_team"]
+            candidate.update(song_maker_fields(extra["song_maker_team"]))
         evidence: list[dict[str, str]] = []
         if release_date := normalize_release_date(item.get("release_date")):
             candidate["release_date"] = release_date
@@ -467,6 +468,18 @@ class GoMusicDlAdapter:
             "cover_url",
             "song_cover_url",
             "album_cover_url",
+            "collect_count",
+            "comment_count",
+            "share_count",
+            "vocal",
+            "lang_codes",
+            "song_maker_team",
+            "composer_raw",
+            "composers_raw",
+            "composer_display",
+            "lyricist_raw",
+            "lyricists_raw",
+            "lyricist_display",
         ):
             if resolved.get(field) not in (None, "", []):
                 merged[field] = resolved[field]
@@ -509,7 +522,7 @@ class GoMusicDlAdapter:
                 try:
                     outcomes[name] = future.result()
                 except Exception as error:
-                    errors[name] = f"{type(error).__name__}: {error}"[:500]
+                    errors[name] = safe_error(error)
 
         evidence = list(merged.get("metadata_evidence") or [])
         share_evidence = list(merged.get("share_evidence") or [])
@@ -554,19 +567,35 @@ class GoMusicDlAdapter:
         if isinstance(lyric_result, dict):
             timed = str(lyric_result.get("lyric") or "").strip()
             if lyric_result.get("status") == "OK" and timed:
-                from ..lyrics import detect_lyric_language, plain_lyric
+                from ..lyrics import (
+                    detect_lyric_language,
+                    plain_lyric,
+                    refine_language_with_platform_codes,
+                )
 
+                plain = plain_lyric(timed)
                 merged.update(
                     {
                         "lyric": timed,
                         "lyric_timed": timed,
-                        "lyric_plain": plain_lyric(timed),
+                        "lyric_plain": plain,
                         "lyric_source": "soda.seo_track.lyric.content",
                         "lyric_content_source": "soda.seo_track.lyric.content",
-                        "lyric_language_source": "soda.seo_track.lyric.content",
-                        **detect_lyric_language(timed),
                     }
                 )
+                if plain:
+                    detected = detect_lyric_language(plain)
+                    if detected.get("lyric_language") not in (None, "", "und"):
+                        refined = refine_language_with_platform_codes(
+                            detected, merged.get("lang_codes")
+                        )
+                        merged.update(refined)
+                        merged["lyric_language_source"] = (
+                            "soda.seo_track.lyric_and_lang_codes"
+                            if refined.get("lyric_language_method")
+                            == "unicode_script_plus_platform_code"
+                            else "soda.seo_track.lyric.content"
+                        )
         elif errors.get("lyric"):
             merged["lyric_error"] = errors["lyric"]
         artist_images = outcomes.get("artist_images")
@@ -589,7 +618,7 @@ class GoMusicDlAdapter:
                     "lyric_language_source": "soda.track_info.vocal_or_title",
                 }
             )
-        elif not merged.get("lyric_language"):
+        elif merged.get("lyric_language") in (None, "", "und"):
             platform_language = language_from_platform_codes(merged.get("lang_codes"))
             merged.update(platform_language)
             if platform_language.get("lyric_language"):
@@ -635,7 +664,7 @@ class GoMusicDlAdapter:
                 candidates=candidates,
                 pages_scanned=1 if candidates else 0,
                 exhaustive=False,
-                error=None if candidates else str(result.get("error") or "Soda ID resolve failed")[:500],
+                error=None if candidates else safe_error(result.get("error") or "Soda ID resolve failed"),
                 raw_trace_path=str(snapshot),
             )
         except Exception as error:
@@ -646,17 +675,43 @@ class GoMusicDlAdapter:
                 status="RESOLVE_UNAVAILABLE",
                 candidates=[],
                 exhaustive=False,
-                error=f"{type(error).__name__}: {error}"[:500],
+                error=safe_error(error),
             )
 
+    @staticmethod
+    def _download_error(code: str, message: str) -> dict[str, Any]:
+        """Return a stable public error without reflecting exception text or paths."""
+        return {
+            "status": "DOWNLOAD_FAILED",
+            "error_code": code,
+            "error": safe_error(message),
+        }
+
     def download(self, candidate: dict[str, Any], staging_dir: str | Path, output_dir: str | Path) -> dict[str, Any]:
+        phase = "DOWNLOAD_INPUT_INVALID"
+        try:
+            return self._download_bounded(candidate, staging_dir, output_dir, phase_ref := [phase])
+        except Exception:
+            return self._download_error(phase_ref[0], "download operation failed safely")
+
+    def _download_bounded(
+        self,
+        candidate: dict[str, Any],
+        staging_dir: str | Path,
+        output_dir: str | Path,
+        phase_ref: list[str],
+    ) -> dict[str, Any]:
         reference = candidate.get("backend_ref") or {}
         source = str(reference.get("source") or candidate.get("platform") or "")
         identifier = str(reference.get("id") or candidate.get("platform_id") or "")
         if source not in {"soda", "netease", "qq", "kugou", "kuwo"} or not identifier:
-            raise ValueError("A supported source and opaque platform id are required")
+            return self._download_error(
+                "DOWNLOAD_INPUT_INVALID", "download candidate is invalid"
+            )
         if source == "soda" and not self._base_url:
+            phase_ref[0] = "SODA_DOWNLOAD_BOUNDARY_FAILED"
             return self._download_soda_with_helper(candidate, staging_dir, output_dir)
+        phase_ref[0] = "DOWNLOAD_SERVICE_START_FAILED"
         base_url = self._base_url or self._service.start()  # type: ignore[union-attr]
         params = {
             "id": identifier,
@@ -667,6 +722,7 @@ class GoMusicDlAdapter:
             "cover": candidate.get("cover_url") or "",
             "extra": reference.get("extra") or "",
         }
+        phase_ref[0] = "DOWNLOAD_PREPARE_FAILED"
         staging = Path(staging_dir).resolve()
         output = Path(output_dir).resolve()
         staging.mkdir(parents=True, exist_ok=True)
@@ -674,6 +730,7 @@ class GoMusicDlAdapter:
         safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", f"{params['name']} - {params['artist']}").strip(" ._")[:160] or identifier
         partial = staging / f"{safe}.part"
         content_type = ""
+        phase_ref[0] = "DOWNLOAD_TRANSFER_FAILED"
         with httpx.stream("GET", urljoin(base_url, "download"), params=params, timeout=180, follow_redirects=True) as response:
             response.raise_for_status()
             content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().casefold()
@@ -688,18 +745,35 @@ class GoMusicDlAdapter:
             "audio/mp4": ".m4a",
             "audio/aac": ".m4a",
         }.get(content_type, ".mp3")
+        phase_ref[0] = "DOWNLOAD_MEDIA_VALIDATION_FAILED"
         validation = inspect_media_file(partial, expected_duration_s=candidate.get("duration_s"))
         if not validation["valid"]:
             invalid = partial.with_suffix(".invalid")
             partial.replace(invalid)
             return {"status": "VALIDATION_FAILED", "staging_path": str(invalid), "validation": validation}
         target = output / f"{safe}{extension}"
+        phase_ref[0] = "DOWNLOAD_INSTALL_FAILED"
         partial.replace(target)
         validation["path"] = str(target)
         return {"status": "DOWNLOADED_VERIFIED", "path": str(target), "validation": validation}
 
     def _download_soda_with_helper(
         self, candidate: dict[str, Any], staging_dir: str | Path, output_dir: str | Path
+    ) -> dict[str, Any]:
+        phase = "SODA_DOWNLOAD_PREPARE_FAILED"
+        try:
+            return self._download_soda_with_helper_bounded(
+                candidate, staging_dir, output_dir, phase_ref := [phase]
+            )
+        except Exception:
+            return self._download_error(phase_ref[0], "Soda download failed safely")
+
+    def _download_soda_with_helper_bounded(
+        self,
+        candidate: dict[str, Any],
+        staging_dir: str | Path,
+        output_dir: str | Path,
+        phase_ref: list[str],
     ) -> dict[str, Any]:
         reference = candidate.get("backend_ref") or {}
         identifier = str(reference.get("id") or candidate.get("platform_id") or "")
@@ -713,6 +787,7 @@ class GoMusicDlAdapter:
             f"{candidate.get('title_raw') or 'unknown'} - {candidate.get('artists_raw') or 'unknown'}",
         ).strip(" ._")[:160] or identifier
         partial = staging / f"{safe}.part"
+        phase_ref[0] = "SODA_HELPER_EXECUTION_FAILED"
         result = self._run_soda_helper(
             {
                 "operation": "download",
@@ -734,8 +809,10 @@ class GoMusicDlAdapter:
         if result.get("status") != "DOWNLOADED":
             return {
                 "status": str(result.get("status") or "DOWNLOAD_FAILED"),
-                "error": str(result.get("error") or "Soda helper download failed")[:500],
+                "error_code": "SODA_HELPER_REJECTED_DOWNLOAD",
+                "error": safe_error("Soda helper download was rejected"),
             }
+        phase_ref[0] = "SODA_MEDIA_VALIDATION_FAILED"
         validation = inspect_media_file(
             partial, expected_duration_s=candidate.get("duration_s")
         )
@@ -755,6 +832,7 @@ class GoMusicDlAdapter:
             "mpeg_or_aac": ".mp3",
         }.get(validation.get("signature"), ".audio")
         target = output / f"{safe}{extension}"
+        phase_ref[0] = "SODA_INSTALL_FAILED"
         partial.replace(target)
         validation["path"] = str(target)
         return {

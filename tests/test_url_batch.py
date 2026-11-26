@@ -158,3 +158,108 @@ def test_url_batch_fingerprint_files_do_not_contain_query_credentials(monkeypatc
     assert secret not in checkpoint.read_text(encoding="utf-8")
     assert secret not in manifest.read_text(encoding="utf-8")
     assert len(result["input_fingerprint"]) == 64
+
+
+def test_url_batch_checkpoint_redacts_exception_and_headers(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(
+        url_batch,
+        "collect_music_url",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError("Authorization: Bearer hidden https://example.invalid/a?access_token=hidden Cookie: sid=hidden")
+        ),
+    )
+    url_batch.collect_music_urls_batch(
+        ["https://music.163.com/song?id=1"], trace_root=tmp_path / "traces",
+        cache_path=tmp_path / "cache.sqlite", batch_id="redacted-error",
+    )
+    checkpoint = (tmp_path / "traces" / "redacted-error" / "items" / "00000000.json").read_text("utf-8")
+    assert "hidden" not in checkpoint
+    assert "REDACTED" in checkpoint
+
+
+def test_url_batch_resume_retries_failed_items_and_does_not_cache_failures(
+    monkeypatch, tmp_path: Path
+) -> None:
+    calls: list[str] = []
+    fail_second = True
+
+    def collect(url, trace_dir, **kwargs):
+        calls.append(url)
+        if url.endswith("id=2") and fail_second:
+            return {"status": "SEARCH_UNAVAILABLE", "input_url": url}
+        return {"status": "OK", "input_url": url}
+
+    monkeypatch.setattr(url_batch, "collect_music_url", collect)
+    cache_path = tmp_path / "cache.sqlite"
+    urls = ["https://music.163.com/song?id=1", "https://music.163.com/song?id=2"]
+
+    first = url_batch.collect_music_urls_batch(
+        urls, trace_root=tmp_path / "traces", cache_path=cache_path, batch_id="retry-resume"
+    )
+    assert first["status"] == "SEARCH_PARTIAL"
+    assert first["failed"] == 1
+    assert url_batch.MusicUrlCache(cache_path).get("netease:song:2:share=0:artist=0") is None
+
+    fail_second = False
+    second = url_batch.collect_music_urls_batch(
+        urls, trace_root=tmp_path / "traces", cache_path=cache_path, batch_id="retry-resume"
+    )
+    assert second["status"] == "OK"
+    assert second["failed"] == 0
+    assert second["resume_hits"] == 1
+    assert calls == [urls[0], urls[1], urls[1]] or calls == [urls[1], urls[0], urls[1]]
+
+
+def test_url_batch_retry_failed_ignores_legacy_and_failed_sqlite_cache_entries(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import json
+    import sqlite3
+    import time
+
+    cache_path = tmp_path / "cache.sqlite"
+    url_batch.MusicUrlCache(cache_path)
+    expires = time.time() + 3600
+    with sqlite3.connect(cache_path) as connection:
+        connection.execute(
+            "INSERT INTO url_cache(cache_key,schema_version,stored_at,expires_at,payload_json) VALUES(?,?,?,?,?)",
+            (
+                "netease:song:10:share=0:artist=0",
+                1,
+                time.time(),
+                expires,
+                json.dumps({"status": "SEARCH_UNAVAILABLE"}),
+            ),
+        )
+        connection.execute(
+            "INSERT INTO url_cache(cache_key,schema_version,stored_at,expires_at,payload_json) VALUES(?,?,?,?,?)",
+            (
+                "netease:song:20:share=0:artist=0",
+                url_batch._CACHE_SCHEMA,
+                time.time(),
+                expires,
+                json.dumps({"status": "SEARCH_PARTIAL"}),
+            ),
+        )
+
+    calls: list[str] = []
+
+    def collect(url, trace_dir, **kwargs):
+        calls.append(url)
+        return {"status": "OK", "input_url": url}
+
+    monkeypatch.setattr(url_batch, "collect_music_url", collect)
+    urls = [
+        "https://music.163.com/song?id=10",
+        "https://music.163.com/song?id=20",
+    ]
+    result = url_batch.collect_music_urls_batch(
+        urls,
+        trace_root=tmp_path / "traces",
+        cache_path=cache_path,
+        batch_id="ignore-stale-and-failed-cache",
+        retry_failed=True,
+    )
+    assert result["status"] == "OK"
+    assert result["cache_hits"] == 0
+    assert set(calls) == set(urls)

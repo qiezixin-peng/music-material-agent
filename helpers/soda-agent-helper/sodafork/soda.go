@@ -379,35 +379,69 @@ func parseSodaTrackV2Response(body []byte) (*sodaTrackV2Response, error) {
 	return &resp, nil
 }
 
-// fetchPlaylistDetail [内部通用] 获取歌单详情
-func (s *Soda) fetchAlbumDetail(id string) (*model.Playlist, []model.Song, error) {
+var sodaAlbumHTTPClient = &http.Client{Timeout: 20 * time.Second}
+
+func (s *Soda) fetchAlbumPageOnce(id string) ([]byte, int, error) {
 	// The share server occasionally labels UTF-8 HTML as a legacy Chinese
 	// charset. music-lib's generic text helper then performs a lossy decode.
 	// Read the response bytes directly; the embedded Remix JSON is UTF-8.
 	req, err := http.NewRequest(http.MethodGet, sodaAlbumLink(id), nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, 0, err
 	}
 	req.Header.Set("User-Agent", UserAgent)
 	if strings.TrimSpace(s.cookie) != "" {
 		req.Header.Set("Cookie", s.cookie)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := sodaAlbumHTTPClient.Do(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, nil, fmt.Errorf("soda album page http status %d", resp.StatusCode)
-	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, nil, err
+		return nil, resp.StatusCode, err
 	}
+	return body, resp.StatusCode, nil
+}
 
-	pageData, err := parseSodaShareAlbumPage(body)
-	if err != nil {
-		return nil, nil, err
+// fetchPlaylistDetail [内部通用] 获取歌单详情
+func (s *Soda) fetchAlbumDetail(id string) (*model.Playlist, []model.Song, error) {
+	var pageData *sodaShareAlbumPage
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 300 * time.Millisecond)
+		}
+		body, statusCode, err := s.fetchAlbumPageOnce(id)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if statusCode < 200 || statusCode >= 300 {
+			lastErr = fmt.Errorf("soda album page http status %d", statusCode)
+			if statusCode == 408 || statusCode == 425 || statusCode == 429 || statusCode >= 500 {
+				continue
+			}
+			return nil, nil, lastErr
+		}
+		if len(bytes.TrimSpace(body)) == 0 {
+			lastErr = errors.New("soda album page returned empty response body")
+			continue
+		}
+		parsed, parseErr := parseSodaShareAlbumPage(body)
+		if parseErr != nil {
+			lastErr = parseErr
+			if strings.Contains(parseErr.Error(), "soda router data") {
+				continue
+			}
+			return nil, nil, parseErr
+		}
+		pageData = parsed
+		break
+	}
+	if pageData == nil {
+		return nil, nil, lastErr
 	}
 
 	info := pageData.LoaderData.AlbumPage.AlbumInfo
@@ -420,6 +454,19 @@ func (s *Soda) fetchAlbumDetail(id string) (*model.Playlist, []model.Song, error
 		description = strings.TrimSpace(info.Company)
 	}
 
+	extraMap := map[string]string{
+		"album_id":   info.ID,
+		"artist_ids": sodaArtistIDs(info.Artists),
+	}
+	if company := strings.TrimSpace(info.Company); company != "" {
+		extraMap["company"] = company
+	}
+	if len(info.PCLines) > 0 {
+		if encoded, encErr := json.Marshal(info.PCLines); encErr == nil {
+			extraMap["pclines"] = string(encoded)
+		}
+	}
+
 	album := &model.Playlist{
 		Source:      "soda",
 		ID:          info.ID,
@@ -429,10 +476,7 @@ func (s *Soda) fetchAlbumDetail(id string) (*model.Playlist, []model.Song, error
 		Creator:     sodaJoinArtists(info.Artists),
 		Description: description,
 		Link:        sodaAlbumLink(info.ID),
-		Extra: map[string]string{
-			"album_id":   info.ID,
-			"artist_ids": sodaArtistIDs(info.Artists),
-		},
+		Extra:       extraMap,
 	}
 	if info.ReleaseDate > 0 {
 		album.Extra["release_date"] = strconv.FormatInt(info.ReleaseDate, 10)

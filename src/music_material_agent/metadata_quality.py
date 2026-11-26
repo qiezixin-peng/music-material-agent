@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -31,3 +32,32 @@ def annotate_release_company(data: dict[str, Any]) -> dict[str, Any]:
         data["release_company_display"] = company_display(company)
         data["is_generic_platform_company"] = is_generic_platform_company(company)
     return data
+
+
+def song_maker_fields(value: Any) -> dict[str, Any]:
+    """Normalize song_maker_team composer/lyricist fields while keeping raw names."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (json.JSONDecodeError, TypeError):
+            return {"song_maker_team_raw": value}
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, Any] = {"song_maker_team": value}
+    for source, plural, single in (
+        ("composers", "composers_raw", "composer_raw"),
+        ("lyricists", "lyricists_raw", "lyricist_raw"),
+    ):
+        names: list[str] = []
+        for item in value.get(source) or []:
+            name = item.get("name") if isinstance(item, dict) else item
+            name = str(name or "").strip()
+            if name and name not in names:
+                names.append(name)
+        if names:
+            result[plural] = names
+            result[single] = " / ".join(names)
+            result[single.replace("_raw", "_display")] = " / ".join(
+                company_display(name) or name for name in names
+            )
+    return result
