@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from mcp.server.mcpserver import MCPServer
 
+from . import __version__
 from .searching.planner import expand_queries
 from .searching.coordinator import build_default_coordinator
 from .searching.ranking import rank_candidates
@@ -17,6 +18,7 @@ from .service import MusicMaterialService
 service = MusicMaterialService()
 mcp = MCPServer(
     "music-material-agent",
+    version=__version__,
     instructions=(
         "Durable music material jobs shared by all local agents. Long work is identified by job_id. "
         "Never report a platform as not containing a track unless the recorded status is "

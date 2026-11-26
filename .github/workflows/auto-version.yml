@@ -1,0 +1,40 @@
+name: Auto version
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - pyproject.toml
+      - src/music_material_agent/__init__.py
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-version-main
+  cancel-in-progress: false
+
+jobs:
+  bump-patch-version:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Advance patch version
+        id: version
+        run: |
+          next_version=$(python scripts/bump_version.py --part patch | awk '{print $3}')
+          echo "version=$next_version" >> "$GITHUB_OUTPUT"
+      - name: Commit version
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pyproject.toml src/music_material_agent/__init__.py
+          git commit -m "chore: bump version to ${{ steps.version.outputs.version }}"
+          git push origin HEAD:main

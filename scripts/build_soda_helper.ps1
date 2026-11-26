@@ -20,7 +20,7 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "soda-agent-helper dependency download failed with exit code $LASTEXITCODE"
     }
-    & $go build -trimpath -ldflags '-s -w' -o $output .
+    & $go build -trimpath -buildvcs=false -ldflags '-s -w' -o $output .
     if ($LASTEXITCODE -ne 0) {
         throw "soda-agent-helper build failed with exit code $LASTEXITCODE"
     }

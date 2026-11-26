@@ -17,6 +17,9 @@ from .util import canonical_json
 
 
 _CACHE_SCHEMA = 1
+_BATCH_FINGERPRINT_VERSION = 1
+_SUCCESSFUL_STATUSES = frozenset({"OK", "DELISTED_OR_UNAVAILABLE"})
+_FAILURE_STATUSES = frozenset({"SEARCH_UNAVAILABLE", "AUTH_REQUIRED", "RATE_LIMITED"})
 
 
 class MusicUrlCache:
@@ -99,6 +102,45 @@ def _cache_key(url: str, *, include_share_links: bool, include_artist_detail: bo
     )
 
 
+def _batch_fingerprint(
+    urls: list[str], *, include_share_links: bool, include_artist_detail: bool
+) -> str:
+    """Return an order-sensitive, credential-safe digest of every effective input."""
+    cache_key_digests = [
+        hashlib.sha256(
+            _cache_key(
+                str(url),
+                include_share_links=include_share_links,
+                include_artist_detail=include_artist_detail,
+            ).encode("utf-8")
+        ).hexdigest()
+        for url in urls
+    ]
+    payload = {
+        "version": _BATCH_FINGERPRINT_VERSION,
+        "cache_key_digests": cache_key_digests,
+        "include_share_links": bool(include_share_links),
+        "include_artist_detail": bool(include_artist_detail),
+    }
+    return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
+
+
+def _batch_status(results: list[dict[str, Any] | None], expected_count: int) -> str:
+    if len(results) != expected_count or any(not isinstance(item, dict) for item in results):
+        return "SEARCH_PARTIAL"
+    statuses = [str(item.get("status") or "") for item in results if isinstance(item, dict)]
+    if all(status in _SUCCESSFUL_STATUSES for status in statuses):
+        return "OK"
+    if any(status in _SUCCESSFUL_STATUSES for status in statuses):
+        return "SEARCH_PARTIAL"
+    distinct = set(statuses)
+    if len(distinct) == 1:
+        only_status = next(iter(distinct), "")
+        if only_status in _FAILURE_STATUSES or only_status == "SEARCH_PARTIAL":
+            return only_status
+    return "SEARCH_PARTIAL"
+
+
 def collect_music_urls_batch(
     urls: list[str],
     *,
@@ -118,6 +160,24 @@ def collect_music_urls_batch(
     items_dir.mkdir(parents=True, exist_ok=True)
     cache = MusicUrlCache(cache_path)
     results: list[dict[str, Any] | None] = [None] * len(urls)
+    try:
+        batch_fingerprint = _batch_fingerprint(
+            urls,
+            include_share_links=include_share_links,
+            include_artist_detail=include_artist_detail,
+        )
+    except Exception:
+        # Invalid inputs still need a stable, non-reversible identity for fail-closed resume.
+        batch_fingerprint = hashlib.sha256(
+            canonical_json(
+                {
+                    "version": _BATCH_FINGERPRINT_VERSION,
+                    "input_digests": [hashlib.sha256(str(url).encode("utf-8")).hexdigest() for url in urls],
+                    "include_share_links": bool(include_share_links),
+                    "include_artist_detail": bool(include_artist_detail),
+                }
+            ).encode("utf-8")
+        ).hexdigest()
 
     def run(index: int, raw_url: str) -> tuple[int, dict[str, Any]]:
         item_path = items_dir / f"{index:08d}.json"
@@ -136,6 +196,8 @@ def collect_music_urls_batch(
                     isinstance(resumed, dict)
                     and resumed.get("input_index") == index
                     and resumed.get("request_key") == request_key
+                    and resumed.get("batch_fingerprint") == batch_fingerprint
+                    and resumed.get("fingerprint_version") == _BATCH_FINGERPRINT_VERSION
                 ):
                     resumed["resume_hit"] = True
                     return index, resumed
@@ -169,6 +231,8 @@ def collect_music_urls_batch(
                 "error": f"{type(error).__name__}: {error}"[:500],
                 "cache_hit": False,
             }
+        result["batch_fingerprint"] = batch_fingerprint
+        result["fingerprint_version"] = _BATCH_FINGERPRINT_VERSION
         _atomic_json(item_path, result)
         return index, result
 
@@ -179,16 +243,17 @@ def collect_music_urls_batch(
             results[index] = value
 
     completed = [value for value in results if isinstance(value, dict)]
-    successful_statuses = {"OK", "DELISTED_OR_UNAVAILABLE"}
-    failed = [item for item in completed if str(item.get("status") or "") not in successful_statuses]
+    failed = [item for item in completed if str(item.get("status") or "") not in _SUCCESSFUL_STATUSES]
     summary = {
         "batch_id": batch,
-        "status": "OK" if len(completed) == len(urls) and not failed else "SEARCH_PARTIAL",
+        "status": _batch_status(results, len(urls)),
         "count": len(urls),
         "completed": len(completed),
         "failed": len(failed),
         "cache_hits": sum(bool(item.get("cache_hit")) for item in completed),
         "resume_hits": sum(bool(item.get("resume_hit")) for item in completed),
+        "input_fingerprint": batch_fingerprint,
+        "fingerprint_version": _BATCH_FINGERPRINT_VERSION,
         "trace_dir": str(root),
         "results": completed,
         "finished_at": datetime.now(timezone.utc).isoformat(),

@@ -214,5 +214,7 @@ def test_instrumental_keeps_lyric_content_source_separate_from_language_source(
 
     assert result["lyric_content_source"] == "soda.seo_track.lyric.content"
     assert result["lyric_language_source"] == "soda.track_info.vocal_or_title"
+    assert result["lyric_source"] == "soda.seo_track.lyric.content"
+    assert result["lyric_language_method"] == "platform_vocal_or_version"
     assert result["lyric_language"] == "zxx"
     assert result["instrumental_has_attached_lyric"] is True

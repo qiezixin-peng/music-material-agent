@@ -79,6 +79,7 @@ modules:
   quality_tooling:
     paths:
       - .engineering-guard/**
+      - .github/**
       - .gitignore
       - AGENTS.md
       - CLAUDE.md
