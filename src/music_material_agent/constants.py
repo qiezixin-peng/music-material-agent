@@ -13,6 +13,7 @@ OBSERVATION_TERMINAL_STATUSES: frozenset[str] = frozenset(
         "SEARCH_PARTIAL",
         "NO_CONFIDENT_MATCH",
         "INSUFFICIENT_TARGET",
+        "DELISTED_OR_UNAVAILABLE",
     }
 )
 

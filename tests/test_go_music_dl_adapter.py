@@ -145,3 +145,74 @@ def test_soda_helper_resolves_platform_id_through_official_metadata(tmp_path: Pa
     assert response.candidates[0]["artists_raw"] == "Beyond"
     assert response.candidates[0]["release_date"] == "1993-05-14"
     assert response.candidates[0]["release_company_raw"] == "华纳唱片"
+
+
+def test_soda_helper_native_fields_preserve_zero_and_language_codes() -> None:
+    candidate = GoMusicDlAdapter._candidate_from_helper(
+        {
+            "id": "1",
+            "name": "示例",
+            "artist": "歌手",
+            "extra": {
+                "collect_count": "0",
+                "comment_count": "0",
+                "share_count": "2",
+                "vocal": "0",
+                "lang_codes": '["YUE"]',
+            },
+        }
+    )
+    assert candidate["collect_count"] == 0
+    assert candidate["comment_count"] == 0
+    assert candidate["share_count"] == 2
+    assert candidate["vocal"] == 0
+    assert candidate["lang_codes"] == ["YUE"]
+
+
+def test_soda_helper_download_uses_authorized_staging_contract(monkeypatch, tmp_path: Path) -> None:
+    adapter = GoMusicDlAdapter(tmp_path / "state")
+    captured = {}
+    def run(request, timeout):
+        captured.update(request)
+        target = Path(request["staging_root"]) / request["output_path"]
+        target.write_bytes(b"audio")
+        return {"status": "DOWNLOADED", "path": str(target), "bytes": 5}
+    monkeypatch.setattr(adapter, "_run_soda_helper", run)
+    monkeypatch.setattr("music_material_agent.adapters.go_music_dl_adapter.inspect_media_file", lambda path, expected_duration_s=None: {"valid": True, "signature": "mpeg_or_aac"})
+    result = adapter._download_soda_with_helper(
+        {"platform_id": "1", "title_raw": "title", "artists_raw": "artist", "backend_ref": {"source": "soda", "id": "1", "extra": {}}},
+        tmp_path / "stage",
+        tmp_path / "output",
+    )
+    assert result["status"] == "DOWNLOADED_VERIFIED"
+    assert captured["staging_root"] == str((tmp_path / "stage").resolve())
+    assert not Path(captured["output_path"]).is_absolute()
+    assert ".." not in Path(captured["output_path"]).parts
+
+
+def test_instrumental_keeps_lyric_content_source_separate_from_language_source(
+    tmp_path: Path, monkeypatch
+) -> None:
+    adapter = GoMusicDlAdapter(tmp_path / "trace")
+    monkeypatch.setattr(
+        adapter,
+        "_run_soda_helper",
+        lambda *args, **kwargs: {"status": "OK", "lyric": "[00:01.00]原曲歌词"},
+    )
+
+    result = adapter.enrich_candidate(
+        {
+            "platform_id": "1",
+            "title_raw": "示例（伴奏）",
+            "vocal": 0,
+            "artist_ids": [],
+            "_officially_resolved": True,
+        },
+        include_share_links=False,
+        include_artist_detail=False,
+    )
+
+    assert result["lyric_content_source"] == "soda.seo_track.lyric.content"
+    assert result["lyric_language_source"] == "soda.track_info.vocal_or_title"
+    assert result["lyric_language"] == "zxx"
+    assert result["instrumental_has_attached_lyric"] is True

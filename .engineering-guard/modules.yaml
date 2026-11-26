@@ -1,0 +1,99 @@
+schema_version: 1
+modules:
+  soda_helper:
+    paths:
+      - helpers/soda-agent-helper/**
+    depends_on: []
+    criticality: high
+    public_api_paths:
+      - helpers/soda-agent-helper/main.go
+    contracts:
+      - helpers/soda-agent-helper/go.mod
+
+  runtime_core:
+    paths:
+      - src/music_material_agent/constants.py
+      - src/music_material_agent/credentials.py
+      - src/music_material_agent/database.py
+      - src/music_material_agent/paths.py
+      - src/music_material_agent/traces.py
+      - src/music_material_agent/util.py
+    depends_on: []
+    criticality: critical
+    data_models:
+      - src/music_material_agent/database.py
+
+  platform_collection:
+    paths:
+      - src/music_material_agent/adapters/**
+      - src/music_material_agent/searching/**
+      - src/music_material_agent/assets.py
+      - src/music_material_agent/album_collection.py
+      - src/music_material_agent/collection.py
+      - src/music_material_agent/lyrics.py
+      - src/music_material_agent/materials.py
+      - src/music_material_agent/metadata_quality.py
+      - src/music_material_agent/media.py
+      - src/music_material_agent/musicdl_download.py
+      - src/music_material_agent/reviewing.py
+      - src/music_material_agent/url_collection.py
+      - src/music_material_agent/url_batch.py
+      - src/music_material_agent/upc.py
+      - src/music_material_agent/url_safety.py
+    depends_on:
+      - runtime_core
+      - soda_helper
+    criticality: critical
+
+  job_workflow:
+    paths:
+      - src/music_material_agent/exporter.py
+      - src/music_material_agent/finalization.py
+      - src/music_material_agent/service.py
+      - src/music_material_agent/workbooks.py
+      - src/music_material_agent/workers.py
+    depends_on:
+      - runtime_core
+      - platform_collection
+    criticality: critical
+
+  agent_interfaces:
+    paths:
+      - src/music_material_agent/__init__.py
+      - src/music_material_agent/api.py
+      - src/music_material_agent/cli.py
+      - src/music_material_agent/doctor.py
+      - src/music_material_agent/mcp_server.py
+    depends_on:
+      - runtime_core
+      - platform_collection
+      - job_workflow
+    criticality: critical
+    public_api_paths:
+      - src/music_material_agent/api.py
+      - src/music_material_agent/cli.py
+      - src/music_material_agent/mcp_server.py
+    contracts:
+      - pyproject.toml
+
+  quality_tooling:
+    paths:
+      - .engineering-guard/**
+      - .gitignore
+      - AGENTS.md
+      - CLAUDE.md
+      - GEMINI.md
+      - README.md
+      - bin/*.json
+      - docs/**
+      - pyproject.toml
+      - scripts/**
+      - tests/**
+      - uv.lock
+    depends_on:
+      - soda_helper
+      - runtime_core
+      - platform_collection
+      - job_workflow
+      - agent_interfaces
+    criticality: high

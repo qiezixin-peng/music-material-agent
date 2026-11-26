@@ -12,16 +12,24 @@ from .adapters.base import SearchRequest
 from .adapters.musicdl_adapter import MusicDlAdapter
 from .adapters.platform_links import identify_music_url
 from .adapters.platform_links import add_platform_links
-from .adapters.scrapling_evidence import ScraplingEvidenceCollector
+from .adapters.scrapling_evidence import ScraplingEvidenceCollector, safe_url_for_trace
 from .adapters.soda_share import get_soda_share_links, resolve_soda_short_link
 from .adapters.entity_metadata import (
     collect_artist_metadata,
     enrich_album_artist_ids,
     normalize_album_metadata,
 )
+from .album_collection import collect_album_tracks, song_maker_fields
+from .metadata_quality import annotate_release_company
 
 
-def collect_music_url(url: str, trace_dir: str | Path) -> dict[str, Any]:
+def collect_music_url(
+    url: str,
+    trace_dir: str | Path,
+    *,
+    include_share_links: bool = True,
+    include_artist_detail: bool = True,
+) -> dict[str, Any]:
     """Collect one supported song, album or artist URL with an auditable trace."""
     trace = Path(trace_dir).resolve()
     trace.mkdir(parents=True, exist_ok=True)
@@ -35,15 +43,15 @@ def collect_music_url(url: str, trace_dir: str | Path) -> dict[str, Any]:
     identifier = str(identity["platform_id"])
     result: dict[str, Any] = {
         **identity,
-        "input_url": requested_url,
+        "input_url": safe_url_for_trace(requested_url),
         "status": "IDENTIFIED",
         "authoritative_identity": True,
         "evidence": [],
     }
     if resolved_input_url != requested_url:
-        result["resolved_input_url"] = resolved_input_url
+        result["resolved_input_url"] = safe_url_for_trace(resolved_input_url)
         result["evidence"].append(
-            {"kind": "official_short_link_redirect", "url": requested_url, "resolved_url": resolved_input_url}
+            {"kind": "official_short_link_redirect", "url": safe_url_for_trace(requested_url), "resolved_url": safe_url_for_trace(resolved_input_url)}
         )
 
     # Song identifiers supported by the native adapters are resolved first.
@@ -85,9 +93,36 @@ def collect_music_url(url: str, trace_dir: str | Path) -> dict[str, Any]:
                             candidate = {**candidate, **exact}
                 enrich = getattr(adapter, "enrich_candidate", None)
                 if callable(enrich):
-                    candidate = enrich(candidate)
+                    if platform == "soda":
+                        candidate = enrich(
+                            candidate,
+                            include_share_links=include_share_links,
+                            include_artist_detail=include_artist_detail,
+                        )
+                    else:
+                        candidate = enrich(candidate)
                 result["data"] = candidate
                 result["status"] = "OK"
+                if candidate.get("album_id") and any(
+                    not candidate.get(key)
+                    for key in ("release_date", "release_company_raw", "composer_raw", "lyricist_raw")
+                ):
+                    album_result = collect_album_tracks(platform, str(candidate["album_id"]), trace / "album-tracks")
+                    match = next((item for item in album_result.get("tracks", []) if str(item.get("id")) == identifier), None)
+                    result["album_track_lookup"] = {key: album_result.get(key) for key in ("status", "track_count", "count_valid")}
+                    display = album_result.get("display_metadata") if isinstance(album_result.get("display_metadata"), dict) else {}
+                    for key in ("release_date", "release_company_raw", "release_company_kind"):
+                        if not candidate.get(key) and display.get(key) not in (None, ""):
+                            candidate[key] = display[key]
+                    if isinstance(match, dict):
+                        extra = match.get("extra") if isinstance(match.get("extra"), dict) else {}
+                        for key in ("collect_count", "comment_count", "share_count", "vocal", "lang_codes"):
+                            if candidate.get(key) in (None, "", []) and match.get(key) not in (None, "", []):
+                                candidate[key] = match[key]
+                        maker = match.get("song_maker_team") or extra.get("song_maker_team")
+                        for key, value in song_maker_fields(maker).items():
+                            if candidate.get(key) in (None, "", []):
+                                candidate[key] = value
         except Exception as error:
             result["native_error"] = f"{type(error).__name__}: {error}"[:500]
     elif entity_type == "album":
@@ -124,6 +159,18 @@ def collect_music_url(url: str, trace_dir: str | Path) -> dict[str, Any]:
             if page is None:
                 raise last_error or RuntimeError("page fetch returned no evidence")
             result["page_evidence"] = page
+            page_metadata = page.get("metadata") if isinstance(page.get("metadata"), dict) else {}
+            soda_placeholder = (
+                platform == "soda"
+                and entity_type == "song"
+                and "data" not in result
+                and not page_metadata.get("soda_track_id")
+                and (
+                    bool(page_metadata.get("soda_placeholder_title"))
+                    or str(page_metadata.get("title_raw") or "").strip()
+                    in {"《-》@汽水音乐", "《-》 @汽水音乐", "-"}
+                )
+            )
             result["evidence"].append(
                 {
                     "kind": "official_page_snapshot",
@@ -134,6 +181,8 @@ def collect_music_url(url: str, trace_dir: str | Path) -> dict[str, Any]:
             )
             if entity_type == "artist":
                 try:
+                    if not include_artist_detail:
+                        raise RuntimeError("artist detail disabled by caller")
                     artist_data, artist_evidence = collect_artist_metadata(
                         platform,
                         identifier,
@@ -144,7 +193,8 @@ def collect_music_url(url: str, trace_dir: str | Path) -> dict[str, Any]:
                     result["evidence"].extend(artist_evidence)
                     result["status"] = "OK"
                 except Exception as error:
-                    result["native_error"] = f"{type(error).__name__}: {error}"[:500]
+                    if include_artist_detail:
+                        result["native_error"] = f"{type(error).__name__}: {error}"[:500]
             elif entity_type == "album" and isinstance(result.get("data"), dict):
                 try:
                     album_data, album_evidence = enrich_album_artist_ids(
@@ -159,7 +209,43 @@ def collect_music_url(url: str, trace_dir: str | Path) -> dict[str, Any]:
                 except Exception as error:
                     result["album_artist_error"] = f"{type(error).__name__}: {error}"[:500]
             if platform == "soda" and entity_type in {"song", "album", "artist"}:
+                if entity_type == "song":
+                    metadata = page.get("metadata") if isinstance(page.get("metadata"), dict) else {}
+                    credit_fields = {
+                        key: metadata[key]
+                        for key in (
+                            "lyricist_raw",
+                            "lyricists_raw",
+                            "composer_raw",
+                            "composers_raw",
+                            "lyric_language",
+                            "lyric_languages",
+                            "lyric_language_confidence",
+                            "lyric_language_method",
+                            "lyric_source",
+                            "collect_count",
+                            "comment_count",
+                            "share_count",
+                        )
+                        if key in metadata and metadata.get(key) not in ("", [])
+                    }
+                    if credit_fields:
+                        data = result.get("data") if isinstance(result.get("data"), dict) else {}
+                        for key, value in credit_fields.items():
+                            if data.get(key) in (None, "", []):
+                                data[key] = value
+                        result["data"] = data
+                        result["evidence"].append(
+                            {
+                                "kind": "official_song_credit_snapshot",
+                                "source": "soda.song_page.song_maker_team",
+                                "snapshot_path": page["snapshot_path"],
+                                "sha256": page["sha256"],
+                            }
+                        )
                 try:
+                    if not include_share_links:
+                        raise RuntimeError("share links disabled by caller")
                     share_type = "track" if entity_type == "song" else entity_type
                     share = get_soda_share_links(share_type, identifier, trace / "share")
                     data = result.get("data") if isinstance(result.get("data"), dict) else {}
@@ -173,8 +259,12 @@ def collect_music_url(url: str, trace_dir: str | Path) -> dict[str, Any]:
                     if share.get("evidence"):
                         result["evidence"].append(share["evidence"])
                 except Exception as error:
-                    result["share_link_error"] = f"{type(error).__name__}: {error}"[:500]
-            result["status"] = "OK"
+                    if include_share_links:
+                        result["share_link_error"] = f"{type(error).__name__}: {error}"[:500]
+            if result.get("status") == "IDENTIFIED" and entity_type != "song":
+                result["status"] = "OK"
+            elif soda_placeholder:
+                result["status"] = "DELISTED_OR_UNAVAILABLE"
             if platform == "kugou" and entity_type == "song":
                 html_text = Path(page["snapshot_path"]).read_text(
                     encoding="utf-8", errors="replace"
@@ -257,20 +347,21 @@ def collect_music_url(url: str, trace_dir: str | Path) -> dict[str, Any]:
     else:
         # Soda's artist homepage is a native-client route. Its identity comes
         # from the installed client's router, not from an invented public URL.
-        if entity_type == "artist":
+        if entity_type == "artist" and include_artist_detail:
             try:
                 artist_data, artist_evidence = collect_artist_metadata(
                     platform, identifier, trace / "entity"
                 )
                 result["data"] = artist_data
                 result["evidence"].extend(artist_evidence)
-                share = get_soda_share_links("artist", identifier, trace / "share")
-                result["data"]["artist_homepage_url"] = share["system_share_url"]
-                result["data"]["artist_homepage_urls"] = [share["system_share_url"]]
-                result["data"]["artist_short_share_url"] = share["short_share_url"]
-                result["data"]["artist_copied_share_text"] = share["copied_share_text"]
-                if share.get("evidence"):
-                    result["evidence"].append(share["evidence"])
+                if include_share_links:
+                    share = get_soda_share_links("artist", identifier, trace / "share")
+                    result["data"]["artist_homepage_url"] = share["system_share_url"]
+                    result["data"]["artist_homepage_urls"] = [share["system_share_url"]]
+                    result["data"]["artist_short_share_url"] = share["short_share_url"]
+                    result["data"]["artist_copied_share_text"] = share["copied_share_text"]
+                    if share.get("evidence"):
+                        result["evidence"].append(share["evidence"])
             except Exception as error:
                 result["native_error"] = f"{type(error).__name__}: {error}"[:500]
         if "data" not in result:
@@ -278,13 +369,13 @@ def collect_music_url(url: str, trace_dir: str | Path) -> dict[str, Any]:
                 "platform": platform,
                 "entity_type": entity_type,
                 "platform_id": identifier,
-                "native_url": url,
+                "native_url": safe_url_for_trace(str(url)),
             }
         result["evidence"].append(
             {"kind": "installed_client_route", "route": "/artist/:id"}
         )
         result["status"] = "OK"
-    if platform == "soda" and isinstance(result.get("data"), dict):
+    if include_share_links and platform == "soda" and isinstance(result.get("data"), dict):
         data = result["data"]
         short_field = f"{entity_type}_short_share_url"
         if not data.get(short_field):
@@ -301,4 +392,8 @@ def collect_music_url(url: str, trace_dir: str | Path) -> dict[str, Any]:
                     result["evidence"].append(share["evidence"])
             except Exception as error:
                 result["share_link_error"] = f"{type(error).__name__}: {error}"[:500]
+    if result.get("status") == "IDENTIFIED":
+        result["status"] = "SEARCH_PARTIAL"
+    if isinstance(result.get("data"), dict):
+        annotate_release_company(result["data"])
     return result

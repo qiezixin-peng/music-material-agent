@@ -10,6 +10,25 @@ import httpx
 
 _TIME_TAG = re.compile(r"\[(?:\d{1,3}:\d{2}(?:[.:]\d{1,3})?|\d{1,2}:\d{2}:\d{2}(?:[.:]\d{1,3})?)\]")
 _META_TAG = re.compile(r"^\[(?:ar|ti|al|by|offset|re|ve|length):.*?\]\s*$", re.I)
+_NO_LYRIC_PROMPTS = (
+    re.compile(r"^此歌曲为没有填词的纯音乐[，,]?请(?:您)?欣赏[。.]?$"),
+    re.compile(r"^纯音乐[，,]?请(?:您)?欣赏[。.]?$"),
+    re.compile(r"^暂无歌词[。.]?$"),
+)
+_INSTRUMENTAL_TITLE = re.compile(r"(?:^|[（(\[【\s_-])(?:和声)?伴奏|纯伴奏|纯音乐|instrumental", re.I)
+_LANG_CODE_ALIASES = {
+    "AR": "ar",
+    "EN": "en",
+    "JA": "ja",
+    "JP": "ja",
+    "KO": "ko",
+    "KR": "ko",
+    "RU": "ru",
+    "TH": "th",
+    "YUE": "yue",
+    "ZH": "zh-Hans",
+    "ZHO": "zh-Hans",
+}
 
 
 def plain_lyric(timed: str) -> str:
@@ -19,9 +38,46 @@ def plain_lyric(timed: str) -> str:
         if _META_TAG.match(raw.strip()):
             continue
         value = _TIME_TAG.sub("", raw).strip()
-        if value and value not in lines[-1:]:
+        if value and not is_no_lyric_prompt(value) and value not in lines[-1:]:
             lines.append(value)
     return "\n".join(lines)
+
+
+def is_no_lyric_prompt(value: str) -> bool:
+    normalized = re.sub(r"\s+", "", str(value or "")).strip()
+    return bool(normalized and any(pattern.fullmatch(normalized) for pattern in _NO_LYRIC_PROMPTS))
+
+
+def is_instrumental_track(*, title: str | None = None, vocal: Any = None) -> bool:
+    if vocal is not None:
+        try:
+            if int(vocal) == 0:
+                return True
+        except (TypeError, ValueError):
+            pass
+    return bool(_INSTRUMENTAL_TITLE.search(str(title or "")))
+
+
+def language_from_platform_codes(codes: Any) -> dict[str, Any]:
+    if isinstance(codes, str):
+        codes = re.split(r"[,/|\s]+", codes)
+    if not isinstance(codes, (list, tuple, set)):
+        return {}
+    languages = list(
+        dict.fromkeys(
+            language
+            for code in codes
+            if (language := _LANG_CODE_ALIASES.get(str(code).strip().upper()))
+        )
+    )
+    if not languages:
+        return {}
+    return {
+        "lyric_language": languages[0],
+        "lyric_languages": languages,
+        "lyric_language_confidence": 1.0,
+        "lyric_language_method": "platform_lang_codes",
+    }
 
 
 def detect_lyric_language(text: str) -> dict[str, Any]:

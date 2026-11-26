@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,13 +21,14 @@ import (
 )
 
 type request struct {
-	Operation  string     `json:"operation"`
-	Cookie     string     `json:"cookie"`
-	Query      string     `json:"query,omitempty"`
-	Platform   string     `json:"platform,omitempty"`
-	AlbumID    string     `json:"album_id,omitempty"`
-	Song       *songInput `json:"song,omitempty"`
-	OutputPath string     `json:"output_path,omitempty"`
+	Operation   string     `json:"operation"`
+	Cookie      string     `json:"cookie"`
+	Query       string     `json:"query,omitempty"`
+	Platform    string     `json:"platform,omitempty"`
+	AlbumID     string     `json:"album_id,omitempty"`
+	Song        *songInput `json:"song,omitempty"`
+	StagingRoot string     `json:"staging_root,omitempty"`
+	OutputPath  string     `json:"output_path,omitempty"`
 }
 
 type songInput struct {
@@ -65,10 +67,22 @@ type response struct {
 	Status        string         `json:"status"`
 	Candidates    []candidate    `json:"candidates,omitempty"`
 	AlbumMetadata *albumMetadata `json:"album_metadata,omitempty"`
+	Tracks        []albumTrack   `json:"tracks,omitempty"`
 	Path          string         `json:"path,omitempty"`
 	Bytes         int64          `json:"bytes,omitempty"`
 	Lyric         string         `json:"lyric,omitempty"`
 	Error         string         `json:"error,omitempty"`
+}
+
+type albumTrack struct {
+	ID       string            `json:"id"`
+	Name     string            `json:"name"`
+	Artists  string            `json:"artists"`
+	Album    string            `json:"album"`
+	AlbumID  string            `json:"album_id"`
+	Duration int               `json:"duration"`
+	Cover    string            `json:"cover"`
+	Extra    map[string]string `json:"extra"`
 }
 
 type albumMetadata struct {
@@ -77,8 +91,8 @@ type albumMetadata struct {
 	AlbumName          string   `json:"album_name,omitempty"`
 	CoverURL           string   `json:"cover_url,omitempty"`
 	DescriptionRaw     string   `json:"description_raw,omitempty"`
-	TrackCount         int      `json:"track_count,omitempty"`
-	PlayCount          int      `json:"play_count,omitempty"`
+	TrackCount         int      `json:"track_count"`
+	PlayCount          int      `json:"play_count"`
 	CreatorRaw         string   `json:"creator_raw,omitempty"`
 	ArtistIDs          []string `json:"artist_ids,omitempty"`
 	CanonicalURL       string   `json:"canonical_url,omitempty"`
@@ -90,9 +104,10 @@ type albumMetadata struct {
 }
 
 var (
-	credentialPattern = regexp.MustCompile(`(?i)(cookie|token|authorization|password)(\s*[=:]\s*)[^\s,;]+`)
-	urlQueryPattern   = regexp.MustCompile(`(https?://[^?\s]+)\?[^\s]+`)
-	numericIDPattern  = regexp.MustCompile(`^[0-9]+$`)
+	headerCredentialPattern = regexp.MustCompile(`(?im)\b(cookie|set-cookie|authorization|proxy-authorization)\s*:\s*[^\r\n]+`)
+	credentialPattern       = regexp.MustCompile(`(?i)\b(token|password|secret|api[_-]?key|access[_-]?key)(\s*[=:]\s*)[^\s,;]+`)
+	urlPattern              = regexp.MustCompile(`https?://[^\s"'<>]+`)
+	numericIDPattern        = regexp.MustCompile(`^[0-9]+$`)
 )
 
 func main() {
@@ -113,7 +128,7 @@ func main() {
 	case "album_metadata":
 		write(resolveAlbumMetadata(strings.TrimSpace(req.Platform), strings.TrimSpace(req.AlbumID)))
 	case "download":
-		write(download(client, req.Song, strings.TrimSpace(req.OutputPath)))
+		write(download(client, req.Song, strings.TrimSpace(req.StagingRoot), strings.TrimSpace(req.OutputPath)))
 	default:
 		write(response{Status: "INVALID_REQUEST", Error: "unsupported operation"})
 	}
@@ -226,7 +241,12 @@ func resolveAlbumMetadata(platform string, albumID string) response {
 		metadata.ReleaseCompanyKind = companyKind
 		metadata.CompanySource = platform + ".album_detail.company"
 	}
-	return response{Status: "OK", AlbumMetadata: metadata}
+	tracks := make([]albumTrack, 0, len(songs))
+	for _, song := range songs {
+		tracks = append(tracks, albumTrack{ID: song.ID, Name: song.Name, Artists: song.Artist,
+			Album: song.Album, AlbumID: song.AlbumID, Duration: song.Duration, Cover: song.Cover, Extra: song.Extra})
+	}
+	return response{Status: "OK", AlbumMetadata: metadata, Tracks: tracks}
 }
 
 func appendUnique(values []string, candidates ...string) []string {
@@ -346,13 +366,65 @@ func splitIDs(value string) []string {
 	return result
 }
 
-func download(client *soda.Soda, input *songInput, outputPath string) response {
-	if input == nil || strings.TrimSpace(input.ID) == "" || outputPath == "" {
-		return response{Status: "INVALID_REQUEST", Error: "song id and output_path are required"}
+func authorizedStagingPath(stagingRoot string, outputPath string) (string, error) {
+	if stagingRoot == "" || outputPath == "" {
+		return "", errors.New("staging_root and output_path are required")
 	}
-	abs, err := filepath.Abs(outputPath)
+	if filepath.IsAbs(outputPath) || filepath.Clean(outputPath) == ".." || strings.HasPrefix(filepath.Clean(outputPath), ".."+string(filepath.Separator)) {
+		return "", errors.New("output_path must be relative to staging_root")
+	}
+	root, err := filepath.Abs(stagingRoot)
 	if err != nil {
-		return response{Status: "INVALID_REQUEST", Error: "invalid output_path"}
+		return "", errors.New("invalid staging_root")
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return "", err
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(realRoot, filepath.Clean(outputPath))
+	relative, err := filepath.Rel(realRoot, target)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return "", errors.New("output_path escapes staging_root")
+	}
+	parent := filepath.Dir(target)
+	for current := parent; current != realRoot; current = filepath.Dir(current) {
+		if info, statErr := os.Lstat(current); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("output_path crosses a symbolic link")
+		} else if statErr != nil && !os.IsNotExist(statErr) {
+			return "", statErr
+		}
+		if filepath.Dir(current) == current {
+			return "", errors.New("output_path escapes staging_root")
+		}
+	}
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", err
+	}
+	realParent, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return "", err
+	}
+	if rel, relErr := filepath.Rel(realRoot, realParent); relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", errors.New("output_path parent escapes staging_root")
+	}
+	if info, statErr := os.Lstat(target); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("output_path is a symbolic link")
+	} else if statErr != nil && !os.IsNotExist(statErr) {
+		return "", statErr
+	}
+	return target, nil
+}
+
+func download(client *soda.Soda, input *songInput, stagingRoot string, outputPath string) response {
+	if input == nil || strings.TrimSpace(input.ID) == "" {
+		return response{Status: "INVALID_REQUEST", Error: "song id is required"}
+	}
+	abs, err := authorizedStagingPath(stagingRoot, outputPath)
+	if err != nil {
+		return response{Status: "INVALID_REQUEST", Error: safeError(err)}
 	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return response{Status: "DOWNLOAD_FAILED", Error: safeError(err)}
@@ -380,8 +452,23 @@ func safeError(err error) string {
 	if message == "" {
 		message = errors.New("unknown error").Error()
 	}
+	message = headerCredentialPattern.ReplaceAllStringFunc(message, func(value string) string {
+		name := strings.SplitN(value, ":", 2)[0]
+		return name + ": [REDACTED]"
+	})
 	message = credentialPattern.ReplaceAllString(message, "$1$2[REDACTED]")
-	message = urlQueryPattern.ReplaceAllString(message, "$1?[REDACTED]")
+	message = urlPattern.ReplaceAllStringFunc(message, func(value string) string {
+		parsed, parseErr := url.Parse(value)
+		if parseErr != nil {
+			return "[REDACTED URL]"
+		}
+		parsed.User = nil
+		if parsed.RawQuery != "" {
+			parsed.RawQuery = "[REDACTED]"
+		}
+		parsed.Fragment = ""
+		return parsed.String()
+	})
 	if len(message) > 500 {
 		message = message[:500]
 	}

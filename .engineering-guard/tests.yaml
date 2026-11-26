@@ -1,0 +1,100 @@
+schema_version: 1
+suites:
+  python-unit:
+    framework: pytest
+    command:
+      executable: uv
+      args:
+        - run
+        - pytest
+        - -q
+      cwd: .
+      timeout: 10m
+      environment_allowlist:
+        - CI
+        - MUSIC_MATERIAL_PROJECT_ROOT
+        - MUSIC_MATERIAL_DATA_ROOT
+        - MUSIC_MATERIAL_TEMP_ROOT
+        - MUSIC_MATERIAL_OUTPUT_ROOT
+    covers:
+      - runtime_core
+      - platform_collection
+      - job_workflow
+      - agent_interfaces
+      - quality_tooling
+    level: unit
+    critical: true
+    cache:
+      enabled: true
+      cross_commit: disabled
+      hermetic: false
+    platforms:
+      - windows
+      - linux
+      - macos
+    execution: once_per_change
+    portable: true
+    canonical_platform: linux
+
+  go-unit:
+    framework: go-test
+    command:
+      executable: go
+      args:
+        - test
+        - ./...
+      cwd: helpers/soda-agent-helper
+      timeout: 10m
+      environment_allowlist:
+        - CI
+        - CGO_ENABLED
+        - GOFLAGS
+    covers:
+      - soda_helper
+    level: unit
+    critical: true
+    cache:
+      enabled: true
+      cross_commit: disabled
+      hermetic: false
+    platforms:
+      - windows
+      - linux
+      - macos
+    execution: once_per_change
+    portable: true
+    canonical_platform: linux
+
+  soda-helper-windows-build:
+    framework: command
+    command:
+      executable: powershell.exe
+      args:
+        - -NoProfile
+        - -ExecutionPolicy
+        - Bypass
+        - -File
+        - scripts/build_soda_helper.ps1
+      cwd: .
+      timeout: 10m
+      environment_allowlist:
+        - CI
+        - LOCALAPPDATA
+        - SystemRoot
+        - WINDIR
+    covers:
+      - soda_helper
+      - agent_interfaces
+    level: integration
+    critical: true
+    depends_on:
+      - go-unit
+    cache:
+      enabled: true
+      cross_commit: disabled
+      hermetic: false
+    platforms:
+      - windows
+    execution: each_platform
+    portable: false
+regressions: []

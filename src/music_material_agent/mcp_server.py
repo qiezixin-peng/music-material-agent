@@ -29,7 +29,8 @@ mcp = MCPServer(
 
 def _new_search_runtime() -> Any:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    return service.paths.temp_root / f"音乐即时搜索-{stamp}-{uuid4().hex[:8]}"
+    day = datetime.now().strftime("%Y%m%d")
+    return service.paths.temp_root / f"音乐即时搜索-{day}" / f"{stamp}-{uuid4().hex[:8]}"
 
 
 @mcp.tool()
@@ -191,7 +192,12 @@ def inspect_music_page(url: str, job_id: str | None = None) -> dict[str, Any]:
 
 
 @mcp.tool()
-def collect_music_url(url: str, job_id: str | None = None) -> dict[str, Any]:
+def collect_music_url(
+    url: str,
+    job_id: str | None = None,
+    include_share_links: bool = True,
+    include_artist_detail: bool = True,
+) -> dict[str, Any]:
     """Collect one supported singer homepage, song URL or album URL and retain native/page evidence."""
     from .url_collection import collect_music_url as collect
 
@@ -199,7 +205,67 @@ def collect_music_url(url: str, job_id: str | None = None) -> dict[str, Any]:
         trace_dir = service.paths.trace_dir(job_id) / "raw" / "music-url"
     else:
         trace_dir = _new_search_runtime() / "music-url"
-    return collect(url, trace_dir)
+    return collect(
+        url,
+        trace_dir,
+        include_share_links=include_share_links,
+        include_artist_detail=include_artist_detail,
+    )
+
+
+@mcp.tool()
+def collect_album_tracks(platform: str, album_id: str, job_id: str | None = None) -> dict[str, Any]:
+    """Collect an album's native track list and validate it against the reported track count."""
+    from .url_collection import collect_album_tracks as collect
+
+    trace_dir = service.paths.trace_dir(job_id) / "raw" / "album-tracks" if job_id else _new_search_runtime() / "album-tracks"
+    return collect(platform, album_id, trace_dir)
+
+
+@mcp.tool()
+def collect_music_urls_batch(
+    urls: list[str],
+    batch_id: str | None = None,
+    ttl_s: int = 86400,
+    force_refresh: bool = False,
+    max_workers: int = 4,
+    include_share_links: bool = False,
+    include_artist_detail: bool = False,
+) -> dict[str, Any]:
+    """Lightweight resumable URL collection with a persistent cross-request cache."""
+    from .url_batch import collect_music_urls_batch as collect
+
+    day = datetime.now().strftime("%Y%m%d")
+    trace_root = service.paths.temp_root / f"音乐URL批处理-{day}"
+    return collect(
+        urls,
+        trace_root=trace_root,
+        cache_path=service.paths.data_root / "music-url-cache.sqlite",
+        batch_id=batch_id,
+        ttl_s=ttl_s,
+        force_refresh=force_refresh,
+        max_workers=max_workers,
+        include_share_links=include_share_links,
+        include_artist_detail=include_artist_detail,
+    )
+
+
+@mcp.tool()
+def verify_upc_catalog(
+    upc: str,
+    expected_title: str | None = None,
+    expected_artist: str | None = None,
+    country: str = "US",
+) -> dict[str, Any]:
+    """Corroborate a UPC/GTIN against Apple's public catalog without treating absence as invalidity."""
+    from .upc import verify_upc_catalog as verify
+
+    return verify(
+        upc,
+        expected_title=expected_title,
+        expected_artist=expected_artist,
+        country=country,
+    )
 
 
 @mcp.tool()

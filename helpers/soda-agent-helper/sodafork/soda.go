@@ -114,16 +114,26 @@ type sodaLabelInfo struct {
 }
 
 type sodaTrack struct {
-	ID        string             `json:"id"`
-	Name      string             `json:"name"`
-	Duration  int                `json:"duration"`
-	VID       string             `json:"vid"`
-	Artists   []sodaArtist       `json:"artists"`
-	Album     sodaAlbum          `json:"album"`
-	BitRates  []sodaBitRate      `json:"bit_rates"`
-	Preview   sodaPreview        `json:"preview"`
-	LabelInfo sodaLabelInfo      `json:"label_info"`
-	AudioInfo sodaTrackAudioInfo `json:"audio_info"`
+	ID            string             `json:"id"`
+	Name          string             `json:"name"`
+	Duration      int                `json:"duration"`
+	VID           string             `json:"vid"`
+	Artists       []sodaArtist       `json:"artists"`
+	Album         sodaAlbum          `json:"album"`
+	BitRates      []sodaBitRate      `json:"bit_rates"`
+	Preview       sodaPreview        `json:"preview"`
+	LabelInfo     sodaLabelInfo      `json:"label_info"`
+	AudioInfo     sodaTrackAudioInfo `json:"audio_info"`
+	Vocal         *int               `json:"vocal"`
+	LangCodes     []string           `json:"lang_codes"`
+	SongMakerTeam json.RawMessage    `json:"song_maker_team"`
+	Stats         struct {
+		CountCollected *int64 `json:"count_collected"`
+		CountComments  *int64 `json:"count_comments"`
+		CountComment   *int64 `json:"count_comment"`
+		CountShared    *int64 `json:"count_shared"`
+		CountShare     *int64 `json:"count_share"`
+	} `json:"stats"`
 }
 
 type sodaAPIStatusInfo struct {
@@ -301,6 +311,39 @@ func sodaTrackExtra(trackID string, label sodaLabelInfo, values map[string]strin
 	return extra
 }
 
+func sodaTrackNativeExtra(track sodaTrack, values map[string]string) map[string]string {
+	extra := sodaTrackExtra(track.ID, track.LabelInfo, values)
+	if track.Vocal != nil {
+		extra["vocal"] = strconv.Itoa(*track.Vocal)
+	}
+	if len(track.LangCodes) > 0 {
+		if encoded, err := json.Marshal(track.LangCodes); err == nil {
+			extra["lang_codes"] = string(encoded)
+		}
+	}
+	if len(track.SongMakerTeam) > 0 && string(track.SongMakerTeam) != "null" {
+		extra["song_maker_team"] = string(track.SongMakerTeam)
+	}
+	if track.Stats.CountCollected != nil {
+		extra["collect_count"] = strconv.FormatInt(*track.Stats.CountCollected, 10)
+	}
+	comment := track.Stats.CountComments
+	if comment == nil {
+		comment = track.Stats.CountComment
+	}
+	if comment != nil {
+		extra["comment_count"] = strconv.FormatInt(*comment, 10)
+	}
+	share := track.Stats.CountShared
+	if share == nil {
+		share = track.Stats.CountShare
+	}
+	if share != nil {
+		extra["share_count"] = strconv.FormatInt(*share, 10)
+	}
+	return extra
+}
+
 func sodaArtistIDs(artists []sodaArtist) string {
 	ids := make([]string, 0, len(artists))
 	for _, artist := range artists {
@@ -446,7 +489,7 @@ func (s *Soda) fetchAlbumDetail(id string) (*model.Playlist, []model.Song, error
 			Bitrate:  bitrate,
 			Cover:    cover,
 			Link:     fmt.Sprintf("https://www.qishui.com/track/%s", track.ID),
-			Extra:    sodaTrackExtra(track.ID, track.LabelInfo, map[string]string{"album_id": albumID, "artist_ids": sodaArtistIDs(track.Artists)}),
+			Extra:    sodaTrackNativeExtra(track, map[string]string{"album_id": albumID, "artist_ids": sodaArtistIDs(track.Artists)}),
 			IsVIP:    track.LabelInfo.IsVIP(),
 		})
 	}
@@ -971,7 +1014,7 @@ func sodaBuildSongFromTrack(track sodaTrack) model.Song {
 		Bitrate:  bitrate,
 		Cover:    sodaBuildImageURL(track.Album.URLCover, "~c5_375x375.jpg"),
 		Link:     fmt.Sprintf("https://www.qishui.com/track/%s", track.ID),
-		Extra:    sodaTrackExtra(track.ID, track.LabelInfo, map[string]string{"album_id": albumID, "artist_ids": sodaArtistIDs(track.Artists)}),
+		Extra:    sodaTrackNativeExtra(track, map[string]string{"album_id": albumID, "artist_ids": sodaArtistIDs(track.Artists)}),
 		IsVIP:    track.LabelInfo.IsVIP(),
 	}
 

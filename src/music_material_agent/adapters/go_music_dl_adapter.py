@@ -22,6 +22,7 @@ from .musicdl_enrichment import normalize_release_date
 from .platform_links import add_platform_links
 from .soda_share import get_soda_share_links
 from ..media import inspect_media_file
+from ..metadata_quality import annotate_release_company
 from ..paths import ProjectPaths
 from ..searching.planner import split_artists
 
@@ -40,6 +41,12 @@ SODA_EXTRA_ALLOWLIST = {
     "track_id",
     "vip_download_qualities",
     "vip_play_qualities",
+    "collect_count",
+    "comment_count",
+    "share_count",
+    "lang_codes",
+    "song_maker_team",
+    "vocal",
 }
 
 
@@ -352,6 +359,7 @@ class GoMusicDlAdapter:
     @staticmethod
     def _candidate_from_helper(item: dict[str, Any]) -> dict[str, Any]:
         artists_raw = item.get("artist")
+        extra = _safe_soda_extra(item.get("extra"))
         candidate = {
             "platform": "soda",
             "backend": "soda-agent-helper",
@@ -369,7 +377,7 @@ class GoMusicDlAdapter:
             "backend_ref": {
                 "source": "soda",
                 "id": str(item.get("id") or ""),
-                "extra": _safe_soda_extra(item.get("extra")),
+                "extra": extra,
             },
         }
         artist_ids = [
@@ -379,6 +387,22 @@ class GoMusicDlAdapter:
         ]
         if artist_ids:
             candidate["artist_ids"] = artist_ids
+        for key in ("collect_count", "comment_count", "share_count", "vocal"):
+            if key in extra:
+                try:
+                    candidate[key] = int(extra[key])
+                except (TypeError, ValueError):
+                    pass
+        if extra.get("lang_codes"):
+            try:
+                candidate["lang_codes"] = json.loads(extra["lang_codes"])
+            except (json.JSONDecodeError, TypeError):
+                candidate["lang_codes"] = [extra["lang_codes"]]
+        if extra.get("song_maker_team"):
+            try:
+                candidate["song_maker_team"] = json.loads(extra["song_maker_team"])
+            except (json.JSONDecodeError, TypeError):
+                candidate["song_maker_team_raw"] = extra["song_maker_team"]
         evidence: list[dict[str, str]] = []
         if release_date := normalize_release_date(item.get("release_date")):
             candidate["release_date"] = release_date
@@ -401,13 +425,20 @@ class GoMusicDlAdapter:
             candidate["metadata_evidence"] = evidence
         return add_platform_links(candidate, "soda")
 
-    def enrich_candidate(self, candidate: dict[str, Any]) -> dict[str, Any]:
+    def enrich_candidate(
+        self,
+        candidate: dict[str, Any],
+        *,
+        include_share_links: bool = True,
+        include_artist_detail: bool = True,
+    ) -> dict[str, Any]:
         """Re-resolve one accepted Soda track so album-footer metadata is retained."""
         identifier = str(candidate.get("platform_id") or "").strip()
         if not identifier:
             return candidate
-        if identifier in self._enrichment_cache:
-            cached = deepcopy(self._enrichment_cache[identifier])
+        cache_key = f"{identifier}|share={int(include_share_links)}|artist={int(include_artist_detail)}"
+        if cache_key in self._enrichment_cache:
+            cached = deepcopy(self._enrichment_cache[cache_key])
             for key in ("match_score", "match_components", "match_reasons", "anchor_evidence"):
                 if key in candidate:
                     cached[key] = candidate[key]
@@ -457,19 +488,21 @@ class GoMusicDlAdapter:
 
         jobs: dict[str, Any] = {}
         with ThreadPoolExecutor(max_workers=max(2, min(5 + len(artist_ids), 12))) as pool:
-            jobs["share:track"] = pool.submit(
-                get_soda_share_links, "track", identifier, self.work_dir / "share"
-            )
-            if album_id:
+            if include_share_links:
+                jobs["share:track"] = pool.submit(
+                    get_soda_share_links, "track", identifier, self.work_dir / "share"
+                )
+            if include_share_links and album_id:
                 jobs["share:album"] = pool.submit(
                     get_soda_share_links, "album", album_id, self.work_dir / "share"
                 )
-            for artist_id in artist_ids:
+            for artist_id in artist_ids if include_share_links else []:
                 jobs[f"share:artist:{artist_id}"] = pool.submit(
                     get_soda_share_links, "artist", artist_id, self.work_dir / "share"
                 )
             jobs["lyric"] = pool.submit(fetch_lyric)
-            jobs["artist_images"] = pool.submit(fetch_artist_images)
+            if include_artist_detail:
+                jobs["artist_images"] = pool.submit(fetch_artist_images)
             outcomes: dict[str, Any] = {}
             errors: dict[str, str] = {}
             for name, future in jobs.items():
@@ -529,6 +562,8 @@ class GoMusicDlAdapter:
                         "lyric_timed": timed,
                         "lyric_plain": plain_lyric(timed),
                         "lyric_source": "soda.seo_track.lyric.content",
+                        "lyric_content_source": "soda.seo_track.lyric.content",
+                        "lyric_language_source": "soda.seo_track.lyric.content",
                         **detect_lyric_language(timed),
                     }
                 )
@@ -539,6 +574,26 @@ class GoMusicDlAdapter:
             merged.update({key: value for key, value in artist_images.items() if value})
         elif errors.get("artist_images"):
             merged["artist_image_error"] = errors["artist_images"]
+        from ..lyrics import is_instrumental_track, language_from_platform_codes
+
+        if is_instrumental_track(title=str(merged.get("title_raw") or ""), vocal=merged.get("vocal")):
+            if merged.get("lyric") or merged.get("lyric_plain"):
+                merged["instrumental_has_attached_lyric"] = True
+            merged.update(
+                {
+                    "is_instrumental": True,
+                    "lyric_language": "zxx",
+                    "lyric_languages": [],
+                    "lyric_language_confidence": 1.0,
+                    "lyric_language_method": "platform_vocal_or_version",
+                    "lyric_language_source": "soda.track_info.vocal_or_title",
+                }
+            )
+        elif not merged.get("lyric_language"):
+            platform_language = language_from_platform_codes(merged.get("lang_codes"))
+            merged.update(platform_language)
+            if platform_language.get("lyric_language"):
+                merged["lyric_language_source"] = "soda.track_info.lang_codes"
         if evidence:
             merged["metadata_evidence"] = evidence
         if share_evidence:
@@ -549,7 +604,8 @@ class GoMusicDlAdapter:
             merged["release_label"] = company
         elif company and "copyright" in company_kind:
             merged["rights_holder_raw"] = company
-        self._enrichment_cache[identifier] = deepcopy(merged)
+        annotate_release_company(merged)
+        self._enrichment_cache[cache_key] = deepcopy(merged)
         return merged
 
     def resolve_platform_id(self, platform_id: str) -> SearchResponse:
@@ -670,7 +726,8 @@ class GoMusicDlAdapter:
                     "cover": candidate.get("cover_url"),
                     "extra": reference.get("extra") or {},
                 },
-                "output_path": str(partial),
+                "staging_root": str(staging),
+                "output_path": partial.name,
             },
             timeout=240,
         )

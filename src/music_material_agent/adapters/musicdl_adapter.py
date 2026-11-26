@@ -18,6 +18,7 @@ import httpx
 from .base import SearchRequest, SearchResponse
 from .musicdl_enrichment import extract_musicdl_enrichment
 from .platform_links import add_platform_links
+from ..metadata_quality import annotate_release_company
 from ..searching.planner import split_artists
 
 
@@ -625,6 +626,7 @@ class MusicDlAdapter:
             enriched["metadata_evidence"] = list(
                 {json.dumps(item, sort_keys=True): item for item in evidence}.values()
             )
+        annotate_release_company(enriched)
         if identifier:
             self._enrichment_cache[identifier] = deepcopy(enriched)
         return enriched

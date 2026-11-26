@@ -8,6 +8,8 @@ from typing import Any
 
 import httpx
 
+from ..url_safety import sanitize_returned_urls, sanitize_text_urls, sanitize_url
+
 
 _API_URL = "https://api.qishui.com/luna/pc/share_info"
 _SHORT_LINK = re.compile(r"https://qishui\.douyin\.com/s/[A-Za-z0-9_-]+/")
@@ -68,15 +70,15 @@ def get_soda_share_links(
         "platform": "soda",
         "entity_type": "song" if entity_type == "track" else entity_type,
         "platform_id": str(identifier),
-        "system_share_url": system_url,
-        "short_share_url": short_url,
-        "copied_share_text": copied_text,
+        "system_share_url": sanitize_url(system_url),
+        "short_share_url": sanitize_url(short_url),
+        "copied_share_text": sanitize_text_urls(copied_text),
         "source": "soda.GetShareInfo.share_info",
     }
     if trace_dir is not None:
         directory = Path(trace_dir).resolve()
         directory.mkdir(parents=True, exist_ok=True)
-        safe = {
+        safe = sanitize_returned_urls({
             "status_code": payload.get("status_code"),
             "status_info": payload.get("status_info"),
             "share_info": {
@@ -91,7 +93,9 @@ def get_soda_share_links(
                 )
                 if share.get(key) not in (None, "")
             },
-        }
+        })
+        if isinstance(safe.get("share_info"), dict) and safe["share_info"].get("share_link_desc"):
+            safe["share_info"]["share_link_desc"] = sanitize_text_urls(safe["share_info"]["share_link_desc"])
         raw = json.dumps(safe, ensure_ascii=False, indent=2).encode("utf-8")
         digest = hashlib.sha256(raw).hexdigest()
         path = directory / f"soda-share-{entity_type}-{identifier}-{digest[:12]}.json"
@@ -115,4 +119,4 @@ def resolve_soda_short_link(url: str) -> str:
         timeout=25,
     )
     response.raise_for_status()
-    return str(response.url)
+    return sanitize_url(str(response.url))

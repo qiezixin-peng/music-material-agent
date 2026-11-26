@@ -100,3 +100,8 @@ Agent 的硬性操作规则见 [AGENTS.md](AGENTS.md)，架构与可信度边界
 - 当前机器已安装 FFmpeg 9.0.1，文件级验真已启用。
 - Gandalf 不进入常规真值链；即使以后接入，也只在候选不确定时按需锚定。
 - 五平台音频均走无界面链路：汽水使用客户端 helper，其余平台由 `musicdl` 在同一进程内解析短期地址并直接下载；短期地址不写入数据库、日志或下载清单，也不会启动旧 Web/UI 服务。
+- MCP 提供 `collect_album_tracks(platform, album_id)`，返回平台原生专辑曲目，并显式校验曲目数是否与专辑声明一致。
+- `collect_music_urls_batch` 面向单平台补字段和表间比对：按平台、实体类型和原生 ID 使用 SQLite TTL 缓存，逐项原子留痕并支持相同 `batch_id` 断点续跑；默认关闭非必需分享链接和歌手详情请求。
+- `collect_music_url` 可用 `include_share_links`、`include_artist_detail` 控制慢速补充请求；原有单条调用默认保持完整结果，轻量批处理默认走快速模式。
+- `verify_upc_catalog` 使用 Apple 公开目录按 UPC/GTIN 提供辅助验真，校验条码校验位并比较预期曲名/歌手；未收录只表示目录中未找到，不能单独证明条码无效。
+- 汽水页面对 HTTP 200 空包和缺失有效页面结构执行限流重试，空包不会保存为成功快照；确定的占位下架页返回 `DELISTED_OR_UNAVAILABLE`，与技术失败隔离。
