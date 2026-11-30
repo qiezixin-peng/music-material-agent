@@ -1,0 +1,33 @@
+name: 维护与适配单 (Maintenance)
+description: 平台接口适配、依赖安全更新、回归修复或工程文档维护
+title: "[维护] "
+labels: ["type:chore", "status:triage"]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 维护类型
+      options:
+        - 平台接口适配
+        - 依赖更新
+        - 回归修复
+        - 文档与工程规范
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: 维护目标
+      description: 说明背景、涉及模块（如 adapters / searching / helpers）与注意事项
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      value: |
+        uv run --extra dev pytest -q
+        go test ./...  # 在 helpers/soda-agent-helper 下
+      render: bash
+    validations:
+      required: true

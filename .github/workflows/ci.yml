@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - pyproject.toml
+      - src/music_material_agent/__init__.py
+      - uv.lock
+  pull_request:
+    branches: [main]
+
+jobs:
+  python-unit:
+    runs-on: ubuntu-latest
+    env:
+      MUSIC_MATERIAL_PROJECT_ROOT: ${{ github.workspace }}
+      MUSIC_MATERIAL_DATA_ROOT: ${{ runner.temp }}/music-material-data
+      MUSIC_MATERIAL_TEMP_ROOT: ${{ runner.temp }}/music-material-temp
+      MUSIC_MATERIAL_OUTPUT_ROOT: ${{ runner.temp }}/music-material-output
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python dependencies
+        run: |
+          if ! uv sync --frozen --extra dev; then
+            echo "uv sync --frozen failed; falling back to editable pip install"
+            python -m pip install -e ".[dev]"
+          fi
+      - name: Run pytest
+        run: |
+          if [ -x ".venv/bin/pytest" ]; then
+            uv run --extra dev pytest -q
+          else
+            pytest -q
+          fi
+      - name: Run doctor check
+        run: |
+          if [ -x ".venv/bin/music-material" ]; then
+            uv run --extra dev music-material doctor | python -c "import json, sys; data = json.load(sys.stdin); print(json.dumps({'ok': data['ok'], 'warnings': data['warnings']}, ensure_ascii=False)); assert data['ok'], data"
+          else
+            music-material doctor | python -c "import json, sys; data = json.load(sys.stdin); print(json.dumps({'ok': data['ok'], 'warnings': data['warnings']}, ensure_ascii=False)); assert data['ok'], data"
+          fi
+
+  go-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: helpers/soda-agent-helper/go.mod
+          cache-dependency-path: helpers/soda-agent-helper/go.sum
+      - name: Run Go unit tests
+        working-directory: helpers/soda-agent-helper
+        run: go test ./...

@@ -1,0 +1,36 @@
+name: 缺陷报告 (Bug)
+description: 反馈平台采集异常、MCP/HTTP 接口错误、汽水 helper 或测试回归问题
+title: "[Bug] "
+labels: ["type:bug", "status:triage"]
+body:
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: 涉及平台 / 模块
+      options:
+        - label: QQ 音乐
+        - label: 网易云音乐
+        - label: 酷狗音乐
+        - label: 酷我音乐
+        - label: 汽水音乐 / soda-agent-helper
+        - label: MCP / HTTP 服务与任务流
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现输入与步骤
+      description: 说明触发条件、歌曲/专辑输入或 CLI/MCP 调用（切勿粘贴 Cookie、Authorization 或账号密码）
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 报错日志与 `music-material doctor` 输出摘要
+      description: 贴出脱敏后的错误栈或 `music-material doctor` 关键输出
+      render: text
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+      description: 正常情况下应当返回的状态或数据契约
+    validations:
+      required: true

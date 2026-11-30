@@ -1,0 +1,18 @@
+name: Issue Triage
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  triage:
+    uses: qiezixin-peng/automation-kit/.github/workflows/issue-triage.yml@main
+    with:
+      stage: maintenance
+      project_url: https://github.com/users/qiezixin-peng/projects/1
+      welcome_hint: "music-material-agent 处于日常维护阶段；贴日志时请勿包含 Cookie、Authorization 或签名参数。"
+    secrets: inherit

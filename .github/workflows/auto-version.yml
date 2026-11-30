@@ -8,6 +8,7 @@ on:
       - pyproject.toml
       - src/music_material_agent/__init__.py
       - uv.lock
+      - .github/**
 
 permissions:
   contents: write

@@ -1,0 +1,138 @@
+name: Scheduled Health Check
+
+on:
+  schedule:
+    - cron: "0 1 * * 1" # 每周一北京时间 09:00
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  python-health:
+    runs-on: ubuntu-latest
+    outputs:
+      status: ${{ steps.checks.outputs.status }}
+      summary: ${{ steps.checks.outputs.summary }}
+    env:
+      MUSIC_MATERIAL_PROJECT_ROOT: ${{ github.workspace }}
+      MUSIC_MATERIAL_DATA_ROOT: ${{ runner.temp }}/music-material-data
+      MUSIC_MATERIAL_TEMP_ROOT: ${{ runner.temp }}/music-material-temp
+      MUSIC_MATERIAL_OUTPUT_ROOT: ${{ runner.temp }}/music-material-output
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python dependencies
+        run: |
+          if ! uv sync --frozen --extra dev; then
+            echo "uv sync --frozen failed; falling back to editable pip install"
+            python -m pip install -e ".[dev]"
+          fi
+      - name: Run Python tests and doctor
+        id: checks
+        shell: bash
+        run: |
+          set +e
+          summary_lines=""
+          failed=0
+
+          run_step() {
+            local label="$1"
+            shift
+            echo "::group::$label"
+            local out
+            out=$("$@" 2>&1)
+            local rc=$?
+            printf '%s\n' "$out"
+            echo "::endgroup::"
+            if [ "$rc" -eq 0 ]; then
+              summary_lines+="- ✅ \`$label\` 通过"$'\n'
+            else
+              failed=1
+              local tail_out
+              tail_out=$(printf '%s\n' "$out" | tail -n 10 | tr '\r' ' ')
+              summary_lines+="- ❌ \`$label\` 失败 (exit $rc)"$'\n'
+              if [ -n "$tail_out" ]; then
+                summary_lines+='```text'$'\n'"$tail_out"$'\n''```'$'\n'
+              fi
+            fi
+          }
+
+          if [ -x ".venv/bin/pytest" ]; then
+            run_step "pytest -q" uv run --extra dev pytest -q
+            run_step "music-material doctor" bash -c 'uv run --extra dev music-material doctor | python -c "import json, sys; data = json.load(sys.stdin); print(json.dumps({\"ok\": data[\"ok\"], \"warnings\": data[\"warnings\"]}, ensure_ascii=False)); assert data[\"ok\"], data"'
+          else
+            run_step "pytest -q" pytest -q
+            run_step "music-material doctor" bash -c 'music-material doctor | python -c "import json, sys; data = json.load(sys.stdin); print(json.dumps({\"ok\": data[\"ok\"], \"warnings\": data[\"warnings\"]}, ensure_ascii=False)); assert data[\"ok\"], data"'
+          fi
+
+          if [ "$failed" -eq 0 ]; then
+            echo "status=success" >> "$GITHUB_OUTPUT"
+          else
+            echo "status=failure" >> "$GITHUB_OUTPUT"
+          fi
+
+          {
+            echo "summary<<EOF_PYTHON_SUMMARY_8C4D"
+            printf '%s' "$summary_lines"
+            echo "EOF_PYTHON_SUMMARY_8C4D"
+          } >> "$GITHUB_OUTPUT"
+
+          exit "$failed"
+
+  go-health:
+    runs-on: ubuntu-latest
+    outputs:
+      status: ${{ steps.checks.outputs.status }}
+      summary: ${{ steps.checks.outputs.summary }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: helpers/soda-agent-helper/go.mod
+          cache-dependency-path: helpers/soda-agent-helper/go.sum
+      - name: Run Go unit tests
+        id: checks
+        working-directory: helpers/soda-agent-helper
+        shell: bash
+        run: |
+          set +e
+          out=$(go test ./... 2>&1)
+          rc=$?
+          printf '%s\n' "$out"
+          if [ "$rc" -eq 0 ]; then
+            echo "status=success" >> "$GITHUB_OUTPUT"
+            summary_line="- ✅ \`go test ./...\` (soda-agent-helper) 通过"
+          else
+            echo "status=failure" >> "$GITHUB_OUTPUT"
+            tail_out=$(printf '%s\n' "$out" | tail -n 10 | tr '\r' ' ')
+            summary_line="- ❌ \`go test ./...\` (soda-agent-helper) 失败 (exit $rc)"$'\n''```text'$'\n'"$tail_out"$'\n''```'
+          fi
+          {
+            echo "summary<<EOF_GO_SUMMARY_8C4D"
+            printf '%s\n' "$summary_line"
+            echo "EOF_GO_SUMMARY_8C4D"
+          } >> "$GITHUB_OUTPUT"
+          exit "$rc"
+
+  report-alert:
+    needs: [python-health, go-health]
+    if: ${{ always() && needs.python-health.result != 'cancelled' && needs.go-health.result != 'cancelled' }}
+    permissions:
+      issues: write
+      contents: read
+    uses: qiezixin-peng/automation-kit/.github/workflows/ops-alert-upsert.yml@main
+    with:
+      alert_key: music-material-agent-weekly-health
+      alert_title: "music-material-agent 每周健康巡检失败"
+      check_status: ${{ needs.python-health.result == 'success' && needs.python-health.outputs.status == 'success' && needs.go-health.result == 'success' && needs.go-health.outputs.status == 'success' && 'success' || 'failure' }}
+      summary: |
+        ${{ needs.python-health.outputs.summary || '- ❌ Python 健康巡检未完成（安装或前置步骤失败）' }}
+        ${{ needs.go-health.outputs.summary || '- ❌ Go (soda-agent-helper) 健康巡检未完成（安装或前置步骤失败）' }}
+      run_url: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
