@@ -15,13 +15,17 @@ jobs:
     outputs:
       status: ${{ steps.checks.outputs.status }}
       summary: ${{ steps.checks.outputs.summary }}
-    env:
-      MUSIC_MATERIAL_PROJECT_ROOT: ${{ github.workspace }}
-      MUSIC_MATERIAL_DATA_ROOT: ${{ runner.temp }}/music-material-data
-      MUSIC_MATERIAL_TEMP_ROOT: ${{ runner.temp }}/music-material-temp
-      MUSIC_MATERIAL_OUTPUT_ROOT: ${{ runner.temp }}/music-material-output
     steps:
       - uses: actions/checkout@v4
+      - name: Configure isolated temp paths
+        shell: bash
+        run: |
+          {
+            echo "MUSIC_MATERIAL_PROJECT_ROOT=$GITHUB_WORKSPACE"
+            echo "MUSIC_MATERIAL_DATA_ROOT=$RUNNER_TEMP/music-material-data"
+            echo "MUSIC_MATERIAL_TEMP_ROOT=$RUNNER_TEMP/music-material-temp"
+            echo "MUSIC_MATERIAL_OUTPUT_ROOT=$RUNNER_TEMP/music-material-output"
+          } >> "$GITHUB_ENV"
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
