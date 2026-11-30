@@ -32,21 +32,21 @@ jobs:
           python-version: "3.12"
       - name: Install Python dependencies
         run: |
-          if ! uv sync --frozen --extra dev; then
+          if ! uv sync --frozen --extra dev --extra adapters; then
             echo "uv sync --frozen failed; falling back to editable pip install"
-            python -m pip install -e ".[dev]"
+            python -m pip install -e ".[dev,adapters]"
           fi
       - name: Run pytest
         run: |
           if [ -x ".venv/bin/pytest" ]; then
-            uv run --extra dev pytest -q
+            uv run --no-sync pytest -q
           else
             pytest -q
           fi
       - name: Run doctor check
         run: |
           if [ -x ".venv/bin/music-material" ]; then
-            uv run --extra dev music-material doctor | python -c "import json, sys; data = json.load(sys.stdin); print(json.dumps({'ok': data['ok'], 'warnings': data['warnings']}, ensure_ascii=False)); assert data['ok'], data"
+            uv run --no-sync music-material doctor | python -c "import json, sys; data = json.load(sys.stdin); print(json.dumps({'ok': data['ok'], 'warnings': data['warnings']}, ensure_ascii=False)); assert data['ok'], data"
           else
             music-material doctor | python -c "import json, sys; data = json.load(sys.stdin); print(json.dumps({'ok': data['ok'], 'warnings': data['warnings']}, ensure_ascii=False)); assert data['ok'], data"
           fi

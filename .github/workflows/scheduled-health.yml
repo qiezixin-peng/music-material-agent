@@ -34,9 +34,9 @@ jobs:
           python-version: "3.12"
       - name: Install Python dependencies
         run: |
-          if ! uv sync --frozen --extra dev; then
+          if ! uv sync --frozen --extra dev --extra adapters; then
             echo "uv sync --frozen failed; falling back to editable pip install"
-            python -m pip install -e ".[dev]"
+            python -m pip install -e ".[dev,adapters]"
           fi
       - name: Run Python tests and doctor
         id: checks
@@ -69,8 +69,8 @@ jobs:
           }
 
           if [ -x ".venv/bin/pytest" ]; then
-            run_step "pytest -q" uv run --extra dev pytest -q
-            run_step "music-material doctor" bash -c 'uv run --extra dev music-material doctor | python -c "import json, sys; data = json.load(sys.stdin); print(json.dumps({\"ok\": data[\"ok\"], \"warnings\": data[\"warnings\"]}, ensure_ascii=False)); assert data[\"ok\"], data"'
+            run_step "pytest -q" uv run --no-sync pytest -q
+            run_step "music-material doctor" bash -c 'uv run --no-sync music-material doctor | python -c "import json, sys; data = json.load(sys.stdin); print(json.dumps({\"ok\": data[\"ok\"], \"warnings\": data[\"warnings\"]}, ensure_ascii=False)); assert data[\"ok\"], data"'
           else
             run_step "pytest -q" pytest -q
             run_step "music-material doctor" bash -c 'music-material doctor | python -c "import json, sys; data = json.load(sys.stdin); print(json.dumps({\"ok\": data[\"ok\"], \"warnings\": data[\"warnings\"]}, ensure_ascii=False)); assert data[\"ok\"], data"'
