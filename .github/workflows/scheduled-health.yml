@@ -16,7 +16,7 @@ jobs:
       status: ${{ steps.checks.outputs.status }}
       summary: ${{ steps.checks.outputs.summary }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Configure isolated temp paths
         shell: bash
         run: |
@@ -26,10 +26,10 @@ jobs:
             echo "MUSIC_MATERIAL_TEMP_ROOT=$RUNNER_TEMP/music-material-temp"
             echo "MUSIC_MATERIAL_OUTPUT_ROOT=$RUNNER_TEMP/music-material-output"
           } >> "$GITHUB_ENV"
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install Python dependencies
@@ -96,8 +96,8 @@ jobs:
       status: ${{ steps.checks.outputs.status }}
       summary: ${{ steps.checks.outputs.summary }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: helpers/soda-agent-helper/go.mod
           cache-dependency-path: helpers/soda-agent-helper/go.sum
