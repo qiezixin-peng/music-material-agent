@@ -6,6 +6,9 @@ from pathlib import Path
 import re
 import time
 from typing import Any
+from urllib.parse import parse_qs, urljoin, urlsplit
+
+import httpx
 
 from .adapters.go_music_dl_adapter import GoMusicDlAdapter
 from .adapters.base import SearchRequest
@@ -25,8 +28,55 @@ from .lyrics import (
     language_from_platform_codes,
     refine_language_with_platform_codes,
 )
-from .url_safety import safe_error, sanitize_returned_urls
+from .url_safety import safe_error, sanitize_returned_urls, sanitize_url
 from .metadata_quality import annotate_release_company
+
+def _is_official_qq_host(hostname: str) -> bool:
+    host = hostname.strip().rstrip(".").casefold()
+    if host == "y.qq.com":
+        return True
+    if host.endswith(".y.qq.com"):
+        label = host[: -len(".y.qq.com")]
+        return bool(re.fullmatch(r"[a-z0-9-]+", label))
+    return False
+
+
+def _is_qq_short_link(url: str) -> bool:
+    parsed = urlsplit(url.strip())
+    if parsed.scheme.casefold() not in {"http", "https"}:
+        return False
+    if (parsed.hostname or "").casefold() != "c6.y.qq.com":
+        return False
+    if parsed.path.rstrip("/") != "/base/fcgi-bin/u":
+        return False
+    token = str((parse_qs(parsed.query).get("__") or [""])[0]).strip()
+    return bool(re.fullmatch(r"[A-Za-z0-9_-]{4,64}", token))
+
+
+def resolve_qq_short_link(url: str) -> str:
+    """Resolve an official c6.y.qq.com share short link along allowlisted QQ hosts only."""
+    if not _is_qq_short_link(url):
+        raise ValueError("Unsupported QQ short link")
+    current = url.strip()
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    for _ in range(6):
+        response = httpx.get(current, headers=headers, follow_redirects=False, timeout=25)
+        if response.status_code in {301, 302, 303, 307, 308}:
+            location = str(response.headers.get("location") or "").strip()
+            if not location:
+                raise RuntimeError("QQ short link redirect missing Location header")
+            next_url = urljoin(current, location)
+            parsed = urlsplit(next_url)
+            if (
+                parsed.scheme.casefold() not in {"http", "https"}
+                or not _is_official_qq_host(parsed.hostname or "")
+            ):
+                raise ValueError("QQ short link redirected outside official QQ hosts")
+            current = next_url
+            continue
+        response.raise_for_status()
+        return sanitize_url(current)
+    raise RuntimeError("QQ short link exceeded maximum redirects")
 
 
 def collect_music_url(
@@ -43,6 +93,8 @@ def collect_music_url(
     resolved_input_url = requested_url
     if re.fullmatch(r"https?://qishui\.douyin\.com/s/[A-Za-z0-9_-]+/?", requested_url):
         resolved_input_url = resolve_soda_short_link(requested_url)
+    elif _is_qq_short_link(requested_url):
+        resolved_input_url = resolve_qq_short_link(requested_url)
     identity = identify_music_url(resolved_input_url)
     platform = str(identity["platform"])
     entity_type = str(identity["entity_type"])
@@ -120,6 +172,8 @@ def collect_music_url(
                     for key in ("release_date", "release_company_raw", "release_company_kind"):
                         if not candidate.get(key) and display.get(key) not in (None, ""):
                             candidate[key] = display[key]
+                    if not candidate.get("album_description_raw") and display.get("description_raw") not in (None, ""):
+                        candidate["album_description_raw"] = display["description_raw"]
                     if isinstance(match, dict):
                         extra = match.get("extra") if isinstance(match.get("extra"), dict) else {}
                         for key in ("collect_count", "comment_count", "share_count", "vocal", "lang_codes"):

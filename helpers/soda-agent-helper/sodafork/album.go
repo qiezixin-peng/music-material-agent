@@ -49,6 +49,7 @@ func (s *Soda) SearchAlbum(keyword string) ([]model.Playlist, error) {
 						CountTracks int          `json:"count_tracks"`
 						URLCover    sodaImage    `json:"url_cover"`
 						ReleaseDate int64        `json:"release_date"`
+						Intro       string       `json:"intro"`
 					} `json:"album"`
 				} `json:"entity"`
 			} `json:"data"`
@@ -76,6 +77,9 @@ func (s *Soda) SearchAlbum(keyword string) ([]model.Playlist, error) {
 			extra := map[string]string{
 				"album_id": albumID,
 			}
+			if company := strings.TrimSpace(album.Company); company != "" {
+				extra["company"] = company
+			}
 			if album.ReleaseDate > 0 {
 				extra["release_date"] = strconv.FormatInt(album.ReleaseDate, 10)
 			}
@@ -87,7 +91,7 @@ func (s *Soda) SearchAlbum(keyword string) ([]model.Playlist, error) {
 				Cover:       sodaBuildImageURL(album.URLCover, "~c5_300x300.jpg"),
 				TrackCount:  album.CountTracks,
 				Creator:     sodaJoinArtists(album.Artists),
-				Description: strings.TrimSpace(album.Company),
+				Description: strings.TrimSpace(album.Intro),
 				Link:        sodaAlbumLink(albumID),
 				Extra:       extra,
 			})

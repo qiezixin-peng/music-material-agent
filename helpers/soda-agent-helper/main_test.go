@@ -185,6 +185,19 @@ func TestExtractSodaAlbumCompanyHandlesDualMarkersAndPlatformFallback(t *testing
 			wantCompany: "",
 			wantKind:    "",
 		},
+		{
+			name:        "pclines in extra takes precedence over album intro prose",
+			extra:       map[string]string{"pclines": `["℗ 深圳市丁登文化传媒有限公司"]`},
+			description: "小小的缺陷是你最可爱的闪光点\n真爱假说 完美恋人也没你特别",
+			wantCompany: "深圳市丁登文化传媒有限公司",
+			wantKind:    "phonographic_copyright_notice",
+		},
+		{
+			name:        "plain album intro prose without copyright markers is not treated as company",
+			description: "小小的缺陷是你最可爱的闪光点\n真爱假说 完美恋人也没你特别",
+			wantCompany: "",
+			wantKind:    "",
+		},
 	}
 	for _, tc := range tests {
 		gotCompany, gotKind := extractSodaAlbumCompany(tc.extra, tc.description)

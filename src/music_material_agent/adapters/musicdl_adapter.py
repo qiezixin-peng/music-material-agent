@@ -109,7 +109,7 @@ def _qq_metadata_candidate(item: dict[str, Any]) -> dict[str, Any]:
         "title_raw": item.get("title") or item.get("name"),
         "artists_raw": ", ".join(artist_names),
         "artists": artist_names,
-        "album_raw": album.get("title") or item.get("albumname"),
+        "album_raw": album.get("title") or album.get("name") or item.get("albumname"),
         "album_id": album_mid or None,
         "duration_s": item.get("interval"),
         "duration": None,
@@ -621,6 +621,15 @@ class MusicDlAdapter:
                     ),
                 }
             )
+        album_description = str(metadata.get("description_raw") or "").strip()
+        if album_description:
+            enriched["album_description_raw"] = album_description
+            evidence.append(
+                {
+                    "field": "album_description_raw",
+                    "source": f"{self.platform}.album_detail.description",
+                }
+            )
         if evidence:
             # Preserve order while preventing duplicate evidence on exact-ID paths.
             enriched["metadata_evidence"] = list(
@@ -630,6 +639,30 @@ class MusicDlAdapter:
         if identifier:
             self._enrichment_cache[identifier] = deepcopy(enriched)
         return enriched
+
+    @staticmethod
+    def _fetch_qq_song_by_numeric_id(song_id: str) -> dict[str, Any]:
+        """Resolve a numeric QQ song_id (e.g. from c6.y.qq.com redirects) via musicu."""
+        response = httpx.post(
+            "https://u.y.qq.com/cgi-bin/musicu.fcg",
+            json={
+                "comm": {"ct": 24, "cv": 0},
+                "songinfo": {
+                    "module": "music.pf_song_detail_svr",
+                    "method": "get_song_detail_yqq",
+                    "param": {"song_type": 0, "song_id": int(song_id)},
+                },
+            },
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                "Referer": "https://y.qq.com/",
+            },
+            timeout=20,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        track_info = ((payload.get("songinfo") or {}).get("data") or {}).get("track_info")
+        return track_info if isinstance(track_info, dict) else {}
 
     def resolve_platform_id(self, platform_id: str) -> SearchResponse:
         identifier = str(platform_id).strip()
@@ -644,11 +677,14 @@ class MusicDlAdapter:
                 error=f"Official ID resolution is not implemented for {self.platform}",
             )
         try:
-            client = self._get_client()
-            source = getattr(client, "music_clients", {}).get(self.client_name)
-            if source is None:
-                raise RuntimeError(f"{self.client_name} musicdl source client is unavailable")
-            item = source._getsongmetainfo(identifier)
+            if self.platform == "qq" and identifier.isdigit():
+                item = self._fetch_qq_song_by_numeric_id(identifier)
+            else:
+                client = self._get_client()
+                source = getattr(client, "music_clients", {}).get(self.client_name)
+                if source is None:
+                    raise RuntimeError(f"{self.client_name} musicdl source client is unavailable")
+                item = source._getsongmetainfo(identifier)
             if not isinstance(item, dict) or not item:
                 return SearchResponse(
                     backend=self.name,
@@ -667,7 +703,13 @@ class MusicDlAdapter:
             )
             returned_id = str(candidate.get("platform_id") or "")
             expected_id = identifier.upper() if self.platform == "kugou" else identifier
-            if returned_id != expected_id:
+            qq_numeric_match = (
+                self.platform == "qq"
+                and identifier.isdigit()
+                and str((candidate.get("native_song_ids") or {}).get("id") or "") == identifier
+                and bool(returned_id)
+            )
+            if returned_id != expected_id and not qq_numeric_match:
                 raise RuntimeError(
                     f"{self.platform} official song detail returned a different platform ID"
                 )

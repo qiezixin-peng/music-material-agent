@@ -23,7 +23,7 @@ func TestSodaTrackJSONMapsNativeFieldsAndZeroStats(t *testing.T) {
 }
 
 func TestParseSodaShareAlbumPagePreservesCompanyAndPCLines(t *testing.T) {
-	raw := []byte(`<html><script>_ROUTER_DATA = {"loaderData":{"album_page":{"albumInfo":{"id":"123","name":"Album","company":"抖音音乐","pclines":["© ℗ 示例公司"],"count_tracks":1},"trackList":[{"id":"1","name":"Track","vocal":1}]}}};</script></html>`)
+	raw := []byte(`<html><script>_ROUTER_DATA = {"loaderData":{"album_page":{"albumInfo":{"id":"123","name":"Album","company":"抖音音乐","pclines":["© ℗ 示例公司"],"intro":"第一行简介\n第二行简介","count_tracks":1},"trackList":[{"id":"1","name":"Track","vocal":1}]}}};</script></html>`)
 	page, err := parseSodaShareAlbumPage(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -34,5 +34,8 @@ func TestParseSodaShareAlbumPagePreservesCompanyAndPCLines(t *testing.T) {
 	}
 	if len(info.PCLines) != 1 || info.PCLines[0] != "© ℗ 示例公司" {
 		t.Fatalf("PCLines = %#v", info.PCLines)
+	}
+	if info.Intro != "第一行简介\n第二行简介" {
+		t.Fatalf("Intro = %q, want %q", info.Intro, "第一行简介\n第二行简介")
 	}
 }

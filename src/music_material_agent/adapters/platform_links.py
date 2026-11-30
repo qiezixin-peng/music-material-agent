@@ -225,19 +225,21 @@ def identify_music_url(url: str) -> dict[str, Any]:
         ("netease", "album", re.compile(r"/album$"), fragment_path or path),
         ("netease", "artist", re.compile(r"/artist$"), fragment_path or path),
         ("qq", "song", re.compile(r"/(?:ryqq_v2|ryqq)/songDetail/([A-Za-z0-9_-]+)$"), path),
+        ("qq", "song", re.compile(r"/v8/playsong\.html$"), path),
+        ("qq", "song", re.compile(r"/n3/other/pages/playsong/index\.html$"), path),
         ("qq", "album", re.compile(r"/(?:ryqq_v2|ryqq)/albumDetail/([A-Za-z0-9_-]+)$"), path),
         ("qq", "artist", re.compile(r"/(?:ryqq_v2|ryqq)/singer/([A-Za-z0-9_-]+)$"), path),
         ("kugou", "song", re.compile(r"/(?:mixsong|song)/([A-Za-z0-9_-]+)(?:\.html)?$"), path),
         ("kugou", "album", re.compile(r"/album/(?:info/)?([A-Za-z0-9_-]+)(?:\.html)?$"), path),
         ("kugou", "artist", re.compile(r"/singer/info/([A-Za-z0-9_-]+)$"), path),
-        ("kuwo", "song", re.compile(r"/play_detail/([A-Za-z0-9_-]+)$"), path),
+        ("kuwo", "song", re.compile(r"/(?:play_detail|yinyue)/([A-Za-z0-9_-]+)$"), path),
         ("kuwo", "album", re.compile(r"/album_detail/([A-Za-z0-9_-]+)$"), path),
         ("kuwo", "artist", re.compile(r"/singer_detail/([A-Za-z0-9_-]+)$"), path),
     ]
     allowed_hosts = {
         "soda": {"www.qishui.com", "qishui.com"},
         "netease": {"music.163.com"},
-        "qq": {"y.qq.com"},
+        "qq": {"y.qq.com", "i.y.qq.com", "i2.y.qq.com"},
         "kugou": {"www.kugou.com", "m.kugou.com", "kugou.com"},
         "kuwo": {"www.kuwo.cn", "kuwo.cn"},
     }
@@ -250,6 +252,16 @@ def identify_music_url(url: str) -> dict[str, Any]:
         identifier = matched.group(1) if matched.lastindex else ""
         if platform == "netease":
             identifier = str((fragment_query.get("id") or query.get("id") or [""])[0])
+        elif platform == "qq" and not identifier:
+            identifier = str(
+                (
+                    query.get("songmid")
+                    or query.get("songid")
+                    or fragment_query.get("songmid")
+                    or fragment_query.get("songid")
+                    or [""]
+                )[0]
+            )
         if identifier and _SAFE_ID.fullmatch(identifier):
             return {"platform": platform, "entity_type": entity_type, "platform_id": identifier, "input_url": url}
     if host in allowed_hosts["kugou"] and path == "/song":

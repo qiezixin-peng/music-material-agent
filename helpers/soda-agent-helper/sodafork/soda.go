@@ -229,6 +229,7 @@ type sodaShareAlbumPage struct {
 				URLCover    sodaImage    `json:"url_cover"`
 				ReleaseDate int64        `json:"release_date"`
 				PCLines     []string     `json:"pclines"`
+				Intro       string       `json:"intro"`
 			} `json:"albumInfo"`
 			TrackList []sodaTrack `json:"trackList"`
 		} `json:"album_page"`
@@ -449,10 +450,7 @@ func (s *Soda) fetchAlbumDetail(id string) (*model.Playlist, []model.Song, error
 		return nil, nil, errors.New("album not found")
 	}
 
-	description := strings.TrimSpace(strings.Join(info.PCLines, " "))
-	if description == "" {
-		description = strings.TrimSpace(info.Company)
-	}
+	description := strings.TrimSpace(info.Intro)
 
 	extraMap := map[string]string{
 		"album_id":   info.ID,

@@ -343,6 +343,7 @@ def test_kugou_snapshot_contains_final_kmr_fields(tmp_path: Path, monkeypatch) -
             "album_id": "973001",
             "release_date": "1993-05-01",
             "date_source": "kugou.album_detail.publish_time",
+            "description_raw": "酷狗专辑简介原文",
         },
     }
     monkeypatch.setattr(
@@ -372,6 +373,7 @@ def test_kugou_snapshot_contains_final_kmr_fields(tmp_path: Path, monkeypatch) -
     snapshot = json.loads(next(tmp_path.glob("album-detail-*.json")).read_text("utf-8"))
 
     assert enriched["release_date"] == "1993-05-14"
+    assert enriched["album_description_raw"] == "酷狗专辑简介原文"
     assert snapshot["album_metadata"]["release_company_raw"] == "滚石唱片"
     assert snapshot["album_metadata"]["company_source"] == "kugou.kmr_album.publish_company"
 
@@ -410,3 +412,43 @@ def test_musicdl_captures_swallowed_backend_error(tmp_path: Path) -> None:
     assert "result_groups" in (response.error or "")
     assert "secret" not in (response.error or "")
     assert "[REDACTED]" in (response.error or "")
+
+
+def test_qq_resolve_platform_id_supports_numeric_song_id(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        MusicDlAdapter,
+        "_fetch_qq_song_by_numeric_id",
+        staticmethod(
+            lambda song_id: {
+                "id": 443857713,
+                "mid": "0003DWmI0RsxtB",
+                "name": "为你拨云放晴",
+                "title": "为你拨云放晴",
+                "interval": 160,
+                "time_public": "2023-10-17",
+                "album": {
+                    "id": 42883193,
+                    "mid": "003b8jaB3v2BEO",
+                    "name": "为你拨云放晴",
+                    "time_public": "2023-10-17",
+                },
+                "singer": [
+                    {
+                        "id": 14018829,
+                        "mid": "002nVzOI0O0LFq",
+                        "name": "DJ喜仔",
+                    }
+                ],
+            }
+        ),
+    )
+
+    response = MusicDlAdapter("qq", work_dir=tmp_path).resolve_platform_id("443857713")
+
+    assert response.status == "OK"
+    assert len(response.candidates) == 1
+    candidate = response.candidates[0]
+    assert candidate["platform_id"] == "0003DWmI0RsxtB"
+    assert candidate["native_song_ids"] == {"mid": "0003DWmI0RsxtB", "id": "443857713"}
+    assert candidate["album_raw"] == "为你拨云放晴"
+    assert candidate["album_id"] == "003b8jaB3v2BEO"

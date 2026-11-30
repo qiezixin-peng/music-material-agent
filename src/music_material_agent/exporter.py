@@ -33,6 +33,7 @@ FIELDS = (
     "release_company_kind",
     "release_label",
     "rights_holder_raw",
+    "album_description_raw",
     "cover_url",
     "song_cover_url",
     "song_cover_path",

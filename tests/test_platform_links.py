@@ -16,9 +16,14 @@ from music_material_agent.exporter import FIELDS
         ("luna://luna.com/artist/12345", "soda", "artist", "12345"),
         ("https://music.163.com/#/album?id=18905", "netease", "album", "18905"),
         ("https://y.qq.com/n/ryqq_v2/singer/002pUZT93gF4Cu", "qq", "artist", "002pUZT93gF4Cu"),
+        ("https://y.qq.com/n/ryqq_v2/songDetail/443857713?ADTAG=h5_play_song", "qq", "song", "443857713"),
+        ("https://i.y.qq.com/v8/playsong.html?songmid=0003DWmI0RsxtB", "qq", "song", "0003DWmI0RsxtB"),
+        ("https://i.y.qq.com/v8/playsong.html?songid=443857713", "qq", "song", "443857713"),
+        ("https://i2.y.qq.com/n3/other/pages/playsong/index.html?songid=443857713", "qq", "song", "443857713"),
         ("https://www.kugou.com/mixsong/j576z7e.html", "kugou", "song", "j576z7e"),
         ("https://www.kugou.com/song/#hash=C41E80A18D1448FA47086372999C7F43&album_id=973001", "kugou", "song", "C41E80A18D1448FA47086372999C7F43"),
         ("https://www.kuwo.cn/album_detail/2676", "kuwo", "album", "2676"),
+        ("http://www.kuwo.cn/yinyue/308969424", "kuwo", "song", "308969424"),
     ],
 )
 def test_identify_music_url(url: str, platform: str, entity_type: str, identifier: str) -> None:
@@ -108,4 +113,5 @@ def test_link_fields_are_formal_workbook_columns() -> None:
         "artist_ids",
         "artist_homepage_url",
         "artist_homepage_urls",
+        "album_description_raw",
     } <= set(FIELDS)

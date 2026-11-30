@@ -56,10 +56,11 @@ type candidate struct {
 	AlbumURL           string            `json:"album_url,omitempty"`
 	ArtistIDs          []string          `json:"artist_ids,omitempty"`
 	ArtistHomepageURLs []string          `json:"artist_homepage_urls,omitempty"`
-	ReleaseDate        int64             `json:"release_date,omitempty"`
-	ReleaseCompanyRaw  string            `json:"release_company_raw,omitempty"`
-	ReleaseCompanyKind string            `json:"release_company_kind,omitempty"`
-	Extra              map[string]string `json:"extra,omitempty"`
+	ReleaseDate         int64             `json:"release_date,omitempty"`
+	ReleaseCompanyRaw   string            `json:"release_company_raw,omitempty"`
+	ReleaseCompanyKind  string            `json:"release_company_kind,omitempty"`
+	AlbumDescriptionRaw string            `json:"album_description_raw,omitempty"`
+	Extra               map[string]string `json:"extra,omitempty"`
 	IsVIP              bool              `json:"is_vip,omitempty"`
 }
 
@@ -291,42 +292,62 @@ func resolve(client *soda.Soda, input *songInput) response {
 	return response{Status: "OK", Candidates: []candidate{item}}
 }
 
+func parseSodaCopyrightNotice(text string) (string, string) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return "", ""
+	}
+	cIdx := strings.LastIndex(trimmed, "©")
+	pIdx := strings.LastIndex(trimmed, "℗")
+	if cIdx < 0 && pIdx < 0 {
+		return "", ""
+	}
+	markerIdx := cIdx
+	markerLen := len("©")
+	kind := "copyright_notice"
+	if pIdx >= cIdx {
+		markerIdx = pIdx
+		markerLen = len("℗")
+		kind = "phonographic_copyright_notice"
+	}
+	cleaned := strings.TrimSpace(strings.TrimLeft(trimmed[markerIdx+markerLen:], " \t\r\n©℗"))
+	if cleaned == "" {
+		return "", ""
+	}
+	return cleaned, kind
+}
+
 // extractSodaAlbumCompany normalizes Soda's copyright footer lines and company field
-// so track enrichment and album metadata behave identically.
+// so track enrichment and album metadata behave identically without mistaking
+// album intro prose for a company name.
 func extractSodaAlbumCompany(extra map[string]string, description string) (string, string) {
-	desc := strings.TrimSpace(description)
-	if desc != "" {
-		cIdx := strings.LastIndex(desc, "©")
-		pIdx := strings.LastIndex(desc, "℗")
-		if cIdx >= 0 || pIdx >= 0 {
-			markerIdx := cIdx
-			markerLen := len("©")
-			kind := "copyright_notice"
-			if pIdx >= cIdx {
-				markerIdx = pIdx
-				markerLen = len("℗")
-				kind = "phonographic_copyright_notice"
+	if extra != nil {
+		if rawPCLines := strings.TrimSpace(extra["pclines"]); rawPCLines != "" {
+			var lines []string
+			joined := rawPCLines
+			if err := json.Unmarshal([]byte(rawPCLines), &lines); err == nil {
+				joined = strings.TrimSpace(strings.Join(lines, " "))
 			}
-			cleaned := strings.TrimSpace(strings.TrimLeft(desc[markerIdx+markerLen:], " \t\r\n©℗"))
-			if cleaned != "" {
-				return cleaned, kind
+			if company, kind := parseSodaCopyrightNotice(joined); company != "" {
+				return company, kind
+			}
+			if joined != "" && !strings.Contains(joined, "发行时间") {
+				return joined, "platform_company"
 			}
 		}
-	}
-	if extra != nil {
 		if company := strings.TrimSpace(extra["company"]); company != "" {
 			return company, "platform_company"
 		}
 	}
-	if desc != "" && !strings.Contains(desc, "发行时间") {
-		return desc, "platform_company"
+	if company, kind := parseSodaCopyrightNotice(description); company != "" {
+		return company, kind
 	}
 	return "", ""
 }
 
 // enrichCandidateFromAlbum follows the album ID exposed by the official track
-// response.  Soda renders the release date and copyright/issuing company on the
-// album detail page, not on the track search card.
+// response.  Soda renders the release date, intro, and copyright/issuing company
+// on the album detail page, not on the track search card.
 func enrichCandidateFromAlbum(client *soda.Soda, item *candidate) {
 	albumID := strings.TrimSpace(item.AlbumID)
 	if albumID == "" {
@@ -340,6 +361,9 @@ func enrichCandidateFromAlbum(client *soda.Soda, item *candidate) {
 		item.ReleaseDate, _ = strconv.ParseInt(
 			strings.TrimSpace(album.Extra["release_date"]), 10, 64,
 		)
+	}
+	if desc := strings.TrimSpace(album.Description); desc != "" {
+		item.AlbumDescriptionRaw = desc
 	}
 	company, kind := extractSodaAlbumCompany(album.Extra, album.Description)
 	if company != "" {

@@ -422,6 +422,15 @@ class GoMusicDlAdapter:
                     "source": "soda.album_detail.copyright_or_company",
                 }
             )
+        album_description = str(item.get("album_description_raw") or "").strip()
+        if album_description:
+            candidate["album_description_raw"] = album_description
+            evidence.append(
+                {
+                    "field": "album_description_raw",
+                    "source": "soda.album_detail.intro",
+                }
+            )
         if evidence:
             candidate["metadata_evidence"] = evidence
         return add_platform_links(candidate, "soda")
@@ -459,6 +468,7 @@ class GoMusicDlAdapter:
             "release_date",
             "release_company_raw",
             "release_company_kind",
+            "album_description_raw",
             "metadata_evidence",
             "song_url",
             "album_url",

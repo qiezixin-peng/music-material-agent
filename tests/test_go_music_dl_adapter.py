@@ -125,6 +125,7 @@ def test_soda_helper_resolves_platform_id_through_official_metadata(tmp_path: Pa
                 "release_date": "1993-05-14",
                 "release_company_raw": "华纳唱片",
                 "release_company_kind": "platform_company",
+                "album_description_raw": "测试专辑简介文案",
             }
         ],
     }
@@ -145,6 +146,7 @@ def test_soda_helper_resolves_platform_id_through_official_metadata(tmp_path: Pa
     assert response.candidates[0]["artists_raw"] == "Beyond"
     assert response.candidates[0]["release_date"] == "1993-05-14"
     assert response.candidates[0]["release_company_raw"] == "华纳唱片"
+    assert response.candidates[0]["album_description_raw"] == "测试专辑简介文案"
 
 
 def test_soda_helper_native_fields_preserve_zero_and_language_codes() -> None:
