@@ -369,6 +369,7 @@ def collect_materials_batch(
     agent_id: str,
     max_rows: int = 10,
     include_audio: bool = False,
+    include_player_screenshot: bool = False,
     retry_failed: bool = False,
     image_min_width: int | None = None,
     image_min_height: int | None = None,
@@ -376,7 +377,7 @@ def collect_materials_batch(
     image_exact_height: int | None = None,
     image_resize_mode: str = "cover",
 ) -> dict[str, Any]:
-    """Collect separate song/album covers, avatar, timed/plain lyrics and optional audio.
+    """Collect separate song/album covers, avatar, timed/plain lyrics, optional audio and player screenshots.
 
     Image constraints apply to all three image kinds. Exact dimensions are produced only
     after downloading and selecting the highest-resolution valid platform candidate.
@@ -390,12 +391,85 @@ def collect_materials_batch(
         agent_id,
         max_rows=max_rows,
         include_audio=include_audio,
+        include_player_screenshot=include_player_screenshot,
         retry_failed=retry_failed,
         image_min_width=image_min_width,
         image_min_height=image_min_height,
         image_exact_width=image_exact_width,
         image_exact_height=image_exact_height,
         image_resize_mode=image_resize_mode,
+    )
+
+
+@mcp.tool()
+def capture_player_screenshot(
+    url_or_id: str,
+    platform: str | None = None,
+    output_dir: str | None = None,
+    output_format: str = "png",
+    square_size: int = 1000,
+    max_size_mb: float = 10.0,
+) -> dict[str, Any]:
+    """Capture a square core-player screenshot showing cover, title, artist and lyrics/credits."""
+    from .screenshots import capture_player_screenshot as capture
+
+    target_dir = output_dir or str(service.paths.output_root / "player_screenshots")
+    return capture(
+        url_or_id,
+        target_dir,
+        platform=platform,
+        output_format=output_format,
+        square_size=square_size,
+        max_size_mb=max_size_mb,
+    )
+
+
+@mcp.tool()
+def capture_player_screenshots_batch(
+    items: list[str | dict[str, Any]],
+    platform: str | None = None,
+    output_dir: str | None = None,
+    output_format: str = "png",
+    square_size: int = 1000,
+    max_size_mb: float = 10.0,
+    concurrency: int = 1,
+    restart_every: int = 25,
+    max_retries: int = 2,
+    skip_existing: bool = False,
+) -> dict[str, Any]:
+    """Capture square core-player screenshots for a batch of songs with rotation and resume skip."""
+    from .screenshots import capture_player_screenshots_batch as capture_batch
+
+    target_dir = output_dir or str(service.paths.output_root / "player_screenshots")
+    return capture_batch(
+        items,
+        target_dir,
+        platform=platform,
+        output_format=output_format,
+        square_size=square_size,
+        max_size_mb=max_size_mb,
+        concurrency=concurrency,
+        restart_every=restart_every,
+        max_retries=max_retries,
+        skip_existing=skip_existing,
+    )
+
+
+@mcp.tool()
+def resolve_soda_screenshot_tracks(
+    targets: list[dict[str, Any]],
+    seed_track_ids: list[str] | None = None,
+    use_local_db: bool = True,
+    max_hops: int = 2,
+) -> dict[str, Any]:
+    """Resolve exact-version Soda Music `track_id`s via multi-hop album discovery and optional DB seeds."""
+    from .screenshots import resolve_soda_tracks
+
+    return resolve_soda_tracks(
+        targets,
+        seed_track_ids=seed_track_ids,
+        jobs_db_path=service.paths.database_path if use_local_db else None,
+        max_hops=max_hops,
     )
 
 

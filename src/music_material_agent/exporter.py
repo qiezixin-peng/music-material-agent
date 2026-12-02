@@ -58,6 +58,8 @@ FIELDS = (
     "lyric_language_method",
     "audio_path",
     "audio_status",
+    "player_screenshot_path",
+    "player_screenshot_status",
 )
 
 
@@ -137,6 +139,7 @@ def export_job_workbook(database: Database, job_id: str, output_path: str | Path
                 ("lyric_timed", "lyric_timed_path", "lyric_timed_status"),
                 ("lyric_plain", "lyric_plain_path", "lyric_plain_status"),
                 ("audio", "audio_path", "audio_status"),
+                ("player_screenshot", "player_screenshot_path", "player_screenshot_status"),
             ):
                 material = material_map.get((row["row_id"], platform, kind))
                 if material:

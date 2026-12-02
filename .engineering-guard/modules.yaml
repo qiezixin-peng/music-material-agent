@@ -98,3 +98,11 @@ modules:
       - job_workflow
       - agent_interfaces
     criticality: high
+
+  player_screenshots:
+    paths:
+      - src/music_material_agent/screenshots/**
+    depends_on:
+      - runtime_core
+      - platform_collection
+    criticality: high

@@ -295,7 +295,17 @@ class MusicMaterialService:
         *,
         actor: str = "agent",
     ) -> dict[str, Any]:
-        if kind not in {"cover", "song_cover", "album_cover", "avatar", "lyric", "lyric_timed", "lyric_plain", "audio"}:
+        if kind not in {
+            "cover",
+            "song_cover",
+            "album_cover",
+            "avatar",
+            "lyric",
+            "lyric_timed",
+            "lyric_plain",
+            "audio",
+            "player_screenshot",
+        }:
             raise ValueError(f"Unsupported material kind: {kind}")
         now = utc_now()
         metadata = {
@@ -366,7 +376,7 @@ class MusicMaterialService:
                 (job_id, platform),
             ).fetchall()
         existing = {(row["row_id"], row["kind"]): row["status"] for row in material_rows}
-        retryable = {"DOWNLOAD_FAILED", "VALIDATION_FAILED"}
+        retryable = {"DOWNLOAD_FAILED", "VALIDATION_FAILED", "SCREENSHOT_FAILED"}
         result: list[dict[str, Any]] = []
         for row in observations:
             pending = [

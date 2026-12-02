@@ -97,4 +97,39 @@ suites:
       - windows
     execution: each_platform
     portable: false
+
+  player-screenshots-unit:
+    framework: pytest
+    command:
+      executable: uv
+      args:
+        - run
+        - pytest
+        - -q
+        - tests/test_player_screenshots.py
+        - tests/test_player_screenshots_resilience.py
+      cwd: .
+      timeout: 10m
+      environment_allowlist:
+        - CI
+        - MUSIC_MATERIAL_PROJECT_ROOT
+        - MUSIC_MATERIAL_DATA_ROOT
+        - MUSIC_MATERIAL_TEMP_ROOT
+        - MUSIC_MATERIAL_OUTPUT_ROOT
+    covers:
+      - player_screenshots
+    level: unit
+    critical: true
+    cache:
+      enabled: true
+      cross_commit: disabled
+      hermetic: false
+    platforms:
+      - windows
+      - linux
+      - macos
+    execution: once_per_change
+    portable: true
+    canonical_platform: linux
+
 regressions: []

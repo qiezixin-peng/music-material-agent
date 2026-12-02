@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 from typing import Any
 
 from .collection import _safe_error
 from .constants import PLATFORMS
+from .screenshots import PLATFORM_CAPTURERS, capture_player_screenshot, run_resilient_screenshot_batch
+from .screenshots.cdp import CdpBrowser
 
 
 ASSET_FIELDS = {
@@ -24,6 +27,7 @@ def run_material_batch(
     *,
     max_rows: int = 10,
     include_audio: bool = False,
+    include_player_screenshot: bool = False,
     retry_failed: bool = False,
     image_min_width: int | None = None,
     image_min_height: int | None = None,
@@ -34,7 +38,15 @@ def run_material_batch(
     """Persist available assets without mutating the sealed collection snapshot."""
     if platform not in PLATFORMS:
         raise ValueError(f"Unsupported platform: {platform}")
-    kinds = ["song_cover", "album_cover", "avatar", "lyric_timed", "lyric_plain"] + (["audio"] if include_audio else [])
+    kinds = (
+        ["song_cover", "album_cover", "avatar", "lyric_timed", "lyric_plain"]
+        + (["audio"] if include_audio else [])
+        + (
+            ["player_screenshot"]
+            if include_player_screenshot and platform in PLATFORM_CAPTURERS
+            else []
+        )
+    )
     rows = service.get_material_rows(
         job_id,
         platform,
@@ -42,6 +54,7 @@ def run_material_batch(
         limit=max(1, min(int(max_rows), 100)),
         retry_failed=retry_failed,
     )
+
     def collect_one(row: dict[str, Any], kind: str) -> dict[str, Any]:
         data = row["observation"]
         try:
@@ -71,14 +84,65 @@ def run_material_batch(
             return {"status": "DOWNLOAD_FAILED", "error": _safe_error(error)}
 
     completed: dict[tuple[str, str], dict[str, Any]] = {}
-    tasks = [(row, kind) for row in rows for kind in row["pending_kinds"]]
-    with ThreadPoolExecutor(max_workers=max(1, min(len(tasks), 16))) as pool:
+    all_tasks = [(row, kind) for row in rows for kind in row["pending_kinds"]]
+    asset_tasks = [(row, kind) for row, kind in all_tasks if kind != "player_screenshot"]
+    screenshot_rows = [row for row, kind in all_tasks if kind == "player_screenshot"]
+
+    with ThreadPoolExecutor(max_workers=max(1, min(len(asset_tasks), 16))) as pool:
         futures = {
             pool.submit(collect_one, row, kind): (row["row_id"], kind)
-            for row, kind in tasks
+            for row, kind in asset_tasks
         }
         for future in as_completed(futures):
             completed[futures[future]] = future.result()
+
+    if screenshot_rows:
+        screenshot_dir = service.paths.output_dir(job_id) / platform / "player_screenshots"
+        reserved: set[Path] = set(screenshot_dir.glob("*")) if screenshot_dir.is_dir() else set()
+        ready_rows: list[tuple[dict[str, Any], str]] = []
+        for row in screenshot_rows:
+            data = row["observation"]
+            target = str(data.get("song_url") or data.get("platform_id") or "").strip()
+            if not target:
+                completed[(row["row_id"], "player_screenshot")] = {
+                    "status": "NOT_AVAILABLE",
+                    "error": "Candidate has no song URL or platform ID",
+                }
+            else:
+                ready_rows.append((row, target))
+        if ready_rows:
+            tasks = [
+                {
+                    "url_or_id": target,
+                    "output_dir": screenshot_dir,
+                    "platform": platform,
+                    "platform_id": row["observation"].get("platform_id"),
+                    "title_hint": row["observation"].get("title_raw"),
+                    "artist_hint": row["observation"].get("artists_raw"),
+                    "filename_stem": None,
+                }
+                for row, target in ready_rows
+            ]
+            batch_results, _ = run_resilient_screenshot_batch(
+                tasks,
+                capture_fn=capture_player_screenshot,
+                browser_factory=CdpBrowser,
+                restart_every=25,
+                max_retries=2,
+                concurrency=1,
+                delay_s=0.3,
+                stop_on_captcha=True,
+                initial_reserved_by_dir={screenshot_dir.resolve(): reserved},
+            )
+            for (row, _), res in zip(ready_rows, batch_results):
+                key = (row["row_id"], "player_screenshot")
+                if res.get("status") == "CAPTCHA_ABORTED":
+                    completed[key] = {
+                        "status": "SCREENSHOT_FAILED",
+                        "error": res.get("error") or "Aborted after earlier CAPTCHA challenge",
+                    }
+                else:
+                    completed[key] = res
 
     processed: list[dict[str, Any]] = []
     for row in rows:
@@ -101,4 +165,5 @@ def run_material_batch(
         "processed": processed,
         "progress": service.material_progress(job_id, platform, kinds=kinds),
         "include_audio": include_audio,
+        "include_player_screenshot": include_player_screenshot,
     }
