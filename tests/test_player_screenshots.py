@@ -296,6 +296,6 @@ def test_capture_player_screenshots_batch_and_exporter_fields(monkeypatch, tmp_p
     assert {"player_screenshot_path", "player_screenshot_status"} <= set(FIELDS)
 
     single = capture_player_screenshot(
-        "7603249217210238977", tmp_path / "single", platform="qq", browser=created_browsers[0]
+        "7603249217210238977", tmp_path / "single", platform="spotify", browser=created_browsers[0]
     )
     assert single["status"] == "UNSUPPORTED_PLATFORM"

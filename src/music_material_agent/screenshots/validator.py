@@ -221,9 +221,10 @@ def assess_screenshot_completeness(
         for ln in str(extra_text or "").splitlines()
         if ln.strip() and not IGNORED_CREDIT_LINE_PATTERN.search(ln)
     )
-    combined = "\n".join([*filtered_lines, *([filtered_extra] if filtered_extra else [])])
-    has_credits = bool(credit_lines) or bool(CREDIT_PATTERNS.search(combined))
-    has_copyright = bool(COPYRIGHT_PATTERNS.search(combined))
+    combined_credits = "\n".join(filtered_lines)
+    combined_copyright = "\n".join([*filtered_lines, *([filtered_extra] if filtered_extra else [])])
+    has_credits = bool(credit_lines) or bool(CREDIT_PATTERNS.search(combined_credits))
+    has_copyright = bool(COPYRIGHT_PATTERNS.search(combined_copyright))
 
     missing: list[str] = []
     if not has_title:

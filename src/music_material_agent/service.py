@@ -376,7 +376,12 @@ class MusicMaterialService:
                 (job_id, platform),
             ).fetchall()
         existing = {(row["row_id"], row["kind"]): row["status"] for row in material_rows}
-        retryable = {"DOWNLOAD_FAILED", "VALIDATION_FAILED", "SCREENSHOT_FAILED"}
+        retryable = {
+            "DOWNLOAD_FAILED",
+            "VALIDATION_FAILED",
+            "SCREENSHOT_FAILED",
+            "CAPTCHA_OR_LOGIN_REQUIRED",
+        }
         result: list[dict[str, Any]] = []
         for row in observations:
             pending = [

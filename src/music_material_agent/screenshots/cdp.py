@@ -55,14 +55,30 @@ def _free_localhost_port() -> int:
 class CdpBrowser:
     """Minimal headless Chromium controller over Chrome DevTools Protocol."""
 
-    def __init__(self, browser_exe: str | Path | None = None, *, timeout_s: float = 30.0) -> None:
+    def __init__(
+        self,
+        browser_exe: str | Path | None = None,
+        *,
+        timeout_s: float = 30.0,
+        user_data_dir: str | Path | None = None,
+    ) -> None:
         self.browser_exe = Path(browser_exe).resolve() if browser_exe else find_browser_executable()
         self.timeout_s = float(timeout_s)
+        configured_profile = (
+            str(user_data_dir).strip()
+            if user_data_dir is not None and str(user_data_dir).strip()
+            else os.environ.get("MUSIC_MATERIAL_BROWSER_PROFILE", "").strip()
+        )
+        self._external_profile_dir: Path | None = (
+            Path(configured_profile).expanduser().resolve() if configured_profile else None
+        )
+        self._owns_profile_dir = self._external_profile_dir is None
         self._port: int | None = None
         self._profile_dir: Path | None = None
         self._process: subprocess.Popen[bytes] | None = None
         self._ws: websocket.WebSocket | None = None
         self._next_id = 1
+        self._has_navigated = False
 
     def __enter__(self) -> "CdpBrowser":
         self.start()
@@ -75,7 +91,13 @@ class CdpBrowser:
         if self._ws is not None:
             return
         port = _free_localhost_port()
-        profile_dir = Path(tempfile.mkdtemp(prefix="music-cdp-"))
+        if self._external_profile_dir is not None:
+            self._external_profile_dir.mkdir(parents=True, exist_ok=True)
+            profile_dir = self._external_profile_dir
+            self._owns_profile_dir = False
+        else:
+            profile_dir = Path(tempfile.mkdtemp(prefix="music-cdp-"))
+            self._owns_profile_dir = True
         self._port = port
         self._profile_dir = profile_dir
         args = [
@@ -156,8 +178,34 @@ class CdpBrowser:
         )
 
     def navigate(self, url: str, *, timeout_s: float = 25.0) -> None:
-        self.send("Page.navigate", {"url": url})
-        self.wait_for("document.readyState !== 'loading'", timeout_s=timeout_s, poll_s=0.2)
+        target_url = str(url or "").strip()
+        if self._has_navigated and target_url != "about:blank":
+            self.send("Page.navigate", {"url": "about:blank"})
+            try:
+                self.wait_for(
+                    "window.location.href === 'about:blank'",
+                    timeout_s=3.0,
+                    poll_s=0.05,
+                )
+            except TimeoutError:
+                pass
+        nav = self.send("Page.navigate", {"url": target_url})
+        if isinstance(nav, dict) and nav.get("errorText"):
+            raise RuntimeError(f"CDP navigation failed: {nav['errorText']}")
+        if target_url == "about:blank":
+            self.wait_for(
+                "window.location.href === 'about:blank'",
+                timeout_s=timeout_s,
+                poll_s=0.05,
+            )
+            self._has_navigated = False
+            return
+        self.wait_for(
+            "window.location.href !== 'about:blank' && document.readyState !== 'loading'",
+            timeout_s=timeout_s,
+            poll_s=0.2,
+        )
+        self._has_navigated = True
 
     def evaluate(self, expression: str) -> Any:
         result = self.send(
@@ -224,6 +272,7 @@ class CdpBrowser:
                     self._process.kill()
                     self._process.wait(timeout=3)
             self._process = None
-        if self._profile_dir is not None:
+        if self._profile_dir is not None and self._owns_profile_dir:
             shutil.rmtree(self._profile_dir, ignore_errors=True)
-            self._profile_dir = None
+        self._profile_dir = None
+        self._has_navigated = False

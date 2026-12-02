@@ -51,6 +51,10 @@ def _close_browser(browser: Any) -> None:
             pass
 
 
+def _platform_key(value: Any) -> str:
+    return str(value or "").strip().casefold() or "_default"
+
+
 def _should_retry(
     result: dict[str, Any],
     *,
@@ -58,6 +62,8 @@ def _should_retry(
     max_retries: int,
     recheck_partial: bool,
 ) -> bool:
+    if result.get("retryable") is False:
+        return False
     status = str(result.get("status") or "")
     if status in {"CAPTCHA_OR_LOGIN_REQUIRED", "OK", "UNSUPPORTED_PLATFORM", "SKIPPED_EXISTING", "NOT_AVAILABLE"}:
         return False
@@ -145,7 +151,24 @@ def run_resilient_screenshot_batch(
         return [item for item in results if item is not None], False
 
     queue_lock = threading.Lock()
-    captcha_event = threading.Event()
+    captcha_lock = threading.Lock()
+    captcha_platforms: set[str] = set()
+
+    def _is_captcha_blocked(platform_key: str) -> bool:
+        if not stop_on_captcha:
+            return False
+        with captcha_lock:
+            return platform_key in captcha_platforms
+
+    def _mark_captcha(task_key: str, result_platform: Any) -> None:
+        res_key = _platform_key(result_platform)
+        with captcha_lock:
+            if res_key != "_default":
+                captcha_platforms.add(res_key)
+            if task_key != "_default":
+                captcha_platforms.add(task_key)
+            if res_key == "_default" and task_key == "_default":
+                captcha_platforms.add("_default")
 
     def _run_worker() -> None:
         browser: Any = None
@@ -157,12 +180,13 @@ def run_resilient_screenshot_batch(
                         return
                     idx, task = pending.popleft()
 
-                if stop_on_captcha and captcha_event.is_set():
+                task_platform = _platform_key(task.get("platform"))
+                if _is_captcha_blocked(task_platform):
                     results[idx] = {
                         "status": "CAPTCHA_ABORTED",
                         "platform": task.get("platform"),
                         "platform_id": task.get("platform_id"),
-                        "error": "Batch stopped after verification challenge on earlier item",
+                        "error": f"Batch stopped after verification challenge on {task.get('platform') or 'earlier item'}",
                     }
                     continue
 
@@ -177,12 +201,12 @@ def run_resilient_screenshot_batch(
                     "error": "No capture attempt executed",
                 }
                 for attempt in range(retries + 1):
-                    if stop_on_captcha and captcha_event.is_set():
+                    if _is_captcha_blocked(task_platform):
                         last_res = {
                             "status": "CAPTCHA_ABORTED",
                             "platform": task.get("platform"),
                             "platform_id": task.get("platform_id"),
-                            "error": "Batch stopped after verification challenge on earlier item",
+                            "error": f"Batch stopped after verification challenge on {task.get('platform') or 'earlier item'}",
                         }
                         break
 
@@ -203,6 +227,7 @@ def run_resilient_screenshot_batch(
                                 continue
                             break
 
+                    deterministic_error = False
                     try:
                         res = capture_fn(
                             task["url_or_id"],
@@ -219,6 +244,15 @@ def run_resilient_screenshot_batch(
                             reserved_paths=reserved_set,
                             reserved_lock=reserved_lock,
                         )
+                    except ValueError as exc:
+                        deterministic_error = True
+                        res = {
+                            "status": "SCREENSHOT_FAILED",
+                            "platform": task.get("platform"),
+                            "platform_id": task.get("platform_id"),
+                            "error": safe_error(exc),
+                            "retryable": False,
+                        }
                     except Exception as exc:
                         res = {
                             "status": "SCREENSHOT_FAILED",
@@ -227,11 +261,12 @@ def run_resilient_screenshot_batch(
                             "error": safe_error(exc),
                         }
 
-                    captures_in_browser += 1
+                    if not deterministic_error:
+                        captures_in_browser += 1
                     last_res = res
 
                     if str(res.get("status") or "") == "CAPTCHA_OR_LOGIN_REQUIRED" and stop_on_captcha:
-                        captcha_event.set()
+                        _mark_captcha(task_platform, res.get("platform"))
                         break
 
                     if not _should_retry(
@@ -256,8 +291,12 @@ def run_resilient_screenshot_batch(
                     captures_in_browser = 0
 
                 with queue_lock:
-                    has_more = bool(pending)
-                if throttle_s > 0 and has_more and not (stop_on_captcha and captcha_event.is_set()):
+                    with captcha_lock:
+                        has_more = any(
+                            not (stop_on_captcha and _platform_key(t.get("platform")) in captcha_platforms)
+                            for _, t in pending
+                        )
+                if throttle_s > 0 and has_more:
                     time.sleep(throttle_s)
         finally:
             _close_browser(browser)
@@ -271,4 +310,6 @@ def run_resilient_screenshot_batch(
             for future in futures:
                 future.result()
 
-    return [item for item in results if item is not None], captcha_event.is_set()
+    with captcha_lock:
+        triggered = bool(captcha_platforms)
+    return [item for item in results if item is not None], triggered

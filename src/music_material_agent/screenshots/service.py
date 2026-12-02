@@ -13,6 +13,10 @@ from ..url_collection import _is_qq_short_link, resolve_qq_short_link
 from ..url_safety import safe_error
 from .batch import run_resilient_screenshot_batch
 from .cdp import CdpBrowser
+from .kugou import capture_kugou_screenshot
+from .kuwo import capture_kuwo_screenshot
+from .netease import capture_netease_screenshot
+from .qq import capture_qq_screenshot
 from .soda import capture_soda_screenshot
 from .validator import (
     DEFAULT_SQUARE_SIZE,
@@ -26,7 +30,32 @@ from .validator import (
 
 PLATFORM_CAPTURERS: dict[str, Callable[..., dict[str, Any]]] = {
     "soda": capture_soda_screenshot,
+    "qq": capture_qq_screenshot,
+    "netease": capture_netease_screenshot,
+    "kuwo": capture_kuwo_screenshot,
+    "kugou": capture_kugou_screenshot,
 }
+
+
+_SODA_SHORT_LINK_RE = re.compile(
+    r"^https?://qishui\.douyin\.com/s/[A-Za-z0-9_-]+/?(?:\?.*)?$",
+    re.I,
+)
+
+
+def _infer_url_platform(url_or_id: str) -> str | None:
+    target = str(url_or_id or "").strip()
+    if not target.casefold().startswith(("http://", "https://")):
+        return None
+    if _SODA_SHORT_LINK_RE.fullmatch(target):
+        return "soda"
+    if _is_qq_short_link(target):
+        return "qq"
+    try:
+        identity = identify_music_url(target)
+    except ValueError:
+        return None
+    return str(identity.get("platform") or "").strip().casefold() or None
 
 
 def _resolve_song_target(url_or_id: str, platform: str | None = None) -> tuple[str, str]:
@@ -36,7 +65,7 @@ def _resolve_song_target(url_or_id: str, platform: str | None = None) -> tuple[s
     lowered = target.casefold()
     if lowered.startswith(("http://", "https://")):
         resolved = target
-        if re.fullmatch(r"https?://qishui\.douyin\.com/s/[A-Za-z0-9_-]+/?", target):
+        if _SODA_SHORT_LINK_RE.fullmatch(target):
             resolved = resolve_soda_short_link(target)
         elif _is_qq_short_link(target):
             resolved = resolve_qq_short_link(target)
@@ -213,7 +242,10 @@ def capture_player_screenshots_batch(
                 or entry.get("id")
                 or ""
             )
-            item_platform = str(entry.get("platform") or platform or "") or None
+            item_platform = (
+                str(entry.get("platform") or platform or "").strip().casefold()
+                or _infer_url_platform(url_or_id)
+            )
             title_hint = entry.get("title") or entry.get("title_raw")
             artist_hint = entry.get("artist") or entry.get("artists_raw")
             filename_stem = entry.get("filename_stem")
@@ -221,7 +253,9 @@ def capture_player_screenshots_batch(
             platform_id_hint = entry.get("platform_id") or entry.get("track_id") or entry.get("id")
         else:
             url_or_id = str(entry)
-            item_platform = platform
+            item_platform = (
+                str(platform).strip().casefold() if platform else None
+            ) or _infer_url_platform(url_or_id)
             title_hint = None
             artist_hint = None
             filename_stem = None
@@ -240,6 +274,9 @@ def capture_player_screenshots_batch(
             }
         )
 
+    effective_concurrency = (
+        1 if os.environ.get("MUSIC_MATERIAL_BROWSER_PROFILE", "").strip() else concurrency
+    )
     results, captcha_triggered = run_resilient_screenshot_batch(
         tasks,
         capture_fn=capture_player_screenshot,
@@ -247,7 +284,7 @@ def capture_player_screenshots_batch(
         output_format=output_format,
         square_size=square_size,
         max_size_mb=max_size_mb,
-        concurrency=concurrency,
+        concurrency=effective_concurrency,
         restart_every=restart_every,
         max_retries=max_retries,
         delay_s=delay_s,

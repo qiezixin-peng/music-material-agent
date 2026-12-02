@@ -108,6 +108,8 @@ suites:
         - -q
         - tests/test_player_screenshots.py
         - tests/test_player_screenshots_resilience.py
+        - tests/test_player_screenshots_platforms.py
+        - tests/test_player_screenshots_chain.py
       cwd: .
       timeout: 10m
       environment_allowlist:
