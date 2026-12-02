@@ -797,6 +797,7 @@ dependencies = [
     { name = "pillow" },
     { name = "pydantic" },
     { name = "uvicorn" },
+    { name = "websocket-client" },
 ]
 
 [package.optional-dependencies]
@@ -825,6 +826,7 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=6,<8" },
     { name = "scrapling", marker = "extra == 'adapters'", specifier = ">=0.5.1,<0.6" },
     { name = "uvicorn", specifier = ">=0.34,<1" },
+    { name = "websocket-client", specifier = ">=1.8,<2" },
 ]
 provides-extras = ["adapters", "musicdl", "dev"]
 
