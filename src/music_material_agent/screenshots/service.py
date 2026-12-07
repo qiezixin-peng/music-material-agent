@@ -76,9 +76,10 @@ def _resolve_song_target(url_or_id: str, platform: str | None = None) -> tuple[s
             )
         return str(identity["platform"]), str(identity["platform_id"])
 
-    if not platform:
+    normalized_platform = str(platform or "").strip().casefold()
+    if not normalized_platform:
         raise ValueError("platform is required when passing a raw song ID")
-    return str(platform).strip().casefold(), target
+    return normalized_platform, target
 
 
 def _write_atomic(target_path: Path, data: bytes) -> None:
@@ -116,7 +117,21 @@ def capture_player_screenshot(
     reserved_lock: threading.Lock | None = None,
 ) -> dict[str, Any]:
     """Capture one square player screenshot named `<歌名>.<ext>` into `output_dir`."""
-    resolved_platform, platform_id = _resolve_song_target(url_or_id, platform)
+    try:
+        resolved_platform, platform_id = _resolve_song_target(url_or_id, platform)
+    except ValueError as error:
+        inferred = (
+            str(platform).strip().casefold()
+            if platform and str(platform).strip()
+            else _infer_url_platform(url_or_id)
+        )
+        return {
+            "status": "SCREENSHOT_FAILED",
+            "platform": inferred,
+            "platform_id": None,
+            "error": safe_error(error),
+            "retryable": False,
+        }
     capturer = PLATFORM_CAPTURERS.get(resolved_platform)
     if capturer is None:
         return {
@@ -126,13 +141,23 @@ def capture_player_screenshot(
             "error": f"Player screenshot is not implemented yet for {resolved_platform}",
         }
 
+    try:
+        fmt = normalize_output_format(output_format)
+    except ValueError as error:
+        return {
+            "status": "SCREENSHOT_FAILED",
+            "platform": resolved_platform,
+            "platform_id": platform_id,
+            "error": safe_error(error),
+            "retryable": False,
+        }
+
     max_bytes = min(int(float(max_size_mb) * 1024 * 1024), MAX_SCREENSHOT_BYTES)
     max_bytes = max(64 * 1024, max_bytes)
 
     if skip_existing:
         stem_hint = filename_stem or title_hint
         if stem_hint is not None and str(stem_hint).strip():
-            fmt = normalize_output_format(output_format)
             stem = safe_song_stem(str(stem_hint), platform_id)
             candidate = (Path(output_dir).resolve() / f"{stem}.{fmt}").resolve()
             existing_meta = validate_existing_screenshot(
