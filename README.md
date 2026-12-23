@@ -67,7 +67,7 @@
 ## 开发运行
 
 ```powershell
-uv sync --extra dev --extra musicdl --extra adapters
+uv sync --extra dev --extra musicdl --extra adapters --extra screenshots
 ./scripts/build_soda_helper.ps1
 uv run music-material doctor
 uv run pytest
@@ -78,6 +78,8 @@ uv run music-material mcp-http --host 127.0.0.1 --port 8766
 ./scripts/status_shared_mcp.ps1
 ./scripts/stop_shared_mcp.ps1
 ```
+
+其中 `--extra screenshots` 为可选依赖（安装 `websocket-client`），仅在需要执行 CDP 播放器截图（`capture_player_screenshot` / `capture_player_screenshots_batch` / `include_player_screenshot`）时需要。
 
 ## 默认目录
 

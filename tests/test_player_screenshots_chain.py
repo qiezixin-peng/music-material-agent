@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
+import sys
 from typing import Any
 
 import pytest
 from openpyxl import Workbook, load_workbook
 from PIL import Image, ImageDraw
 
+import music_material_agent.doctor as doctor_mod
 import music_material_agent.materials as materials_mod
 import music_material_agent.screenshots.batch as batch_mod
+import music_material_agent.screenshots.cdp as cdp_mod
 import music_material_agent.screenshots.service as shot_service_mod
 from music_material_agent.constants import PLATFORMS
 from music_material_agent.materials import run_material_batch
@@ -18,8 +23,10 @@ from music_material_agent.mcp_server import mcp
 from music_material_agent.screenshots import (
     PLATFORM_CAPTURERS,
     capture_kuwo_screenshot,
+    capture_player_screenshot,
     capture_player_screenshots_batch,
     capture_qq_screenshot,
+    run_resilient_screenshot_batch,
     validate_existing_screenshot,
 )
 from music_material_agent.screenshots.cdp import CdpBrowser
@@ -415,3 +422,127 @@ async def test_layer6_mcp_screenshot_tool_contract(monkeypatch, tmp_path: Path) 
     ).structured_content
     assert batch["ok"] == 1
     assert Path(batch["results"][0]["path"]).is_file()
+
+
+def test_missing_websocket_lazy_import_fail_fast_and_doctor(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    clean_import = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; "
+                "sys.modules['websocket'] = None; "
+                "import music_material_agent.screenshots; "
+                "import music_material_agent.screenshots.cdp; "
+                "import music_material_agent.screenshots.service; "
+                "import music_material_agent.materials"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert clean_import.returncode == 0, clean_import.stderr
+
+    fake_exe = tmp_path / "chrome.exe"
+    fake_exe.write_bytes(b"")
+    monkeypatch.setenv("MUSIC_MATERIAL_BROWSER_EXE", str(fake_exe))
+    monkeypatch.setitem(sys.modules, "websocket", None)
+
+    popen_calls: list[Any] = []
+    mkdtemp_calls: list[Any] = []
+    monkeypatch.setattr(
+        cdp_mod.subprocess,
+        "Popen",
+        lambda *args, **kwargs: popen_calls.append((args, kwargs)),
+    )
+    monkeypatch.setattr(
+        cdp_mod.tempfile,
+        "mkdtemp",
+        lambda *args, **kwargs: mkdtemp_calls.append((args, kwargs)) or str(tmp_path / "unused"),
+    )
+
+    browser = CdpBrowser()
+    assert browser.browser_exe == fake_exe.resolve()
+
+    with pytest.raises(ImportError, match="music-material-agent\\[screenshots\\]") as exc_info:
+        browser.start()
+    assert "uv sync --extra screenshots" in str(exc_info.value)
+    assert popen_calls == []
+    assert mkdtemp_calls == []
+
+    single = capture_player_screenshot(
+        "https://y.qq.com/n/ryqq_v2/songDetail/97773",
+        tmp_path,
+    )
+    assert single["status"] == "SCREENSHOT_FAILED"
+    assert single["retryable"] is False
+    assert "ImportError" in single["error"]
+    assert "music-material-agent[screenshots]" in single["error"]
+    assert "uv sync --extra screenshots" in single["error"]
+    assert popen_calls == []
+
+    start_calls = 0
+    orig_start = CdpBrowser.start
+
+    def _counting_start(self: CdpBrowser) -> None:
+        nonlocal start_calls
+        start_calls += 1
+        orig_start(self)
+
+    sleep_calls: list[float] = []
+    monkeypatch.setattr(CdpBrowser, "start", _counting_start)
+    monkeypatch.setattr(batch_mod.time, "sleep", lambda s: sleep_calls.append(s))
+
+    batch_summary = capture_player_screenshots_batch(
+        ["https://y.qq.com/n/ryqq_v2/songDetail/97773"],
+        tmp_path,
+        max_retries=2,
+        delay_s=0.1,
+    )
+    assert start_calls == 1
+    assert sleep_calls == []
+    assert batch_summary["failed"] == 1
+    assert batch_summary["results"][0]["status"] == "SCREENSHOT_FAILED"
+    assert batch_summary["results"][0]["retryable"] is False
+    assert "screenshots" in batch_summary["results"][0]["error"]
+
+    cap_calls = 0
+
+    def _raise_import_error(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        nonlocal cap_calls
+        cap_calls += 1
+        raise ImportError('missing websocket-client; install "music-material-agent[screenshots]"')
+
+    class _NoopBrowser:
+        def __enter__(self) -> "_NoopBrowser":
+            return self
+
+        def __exit__(self, *_args: Any) -> None:
+            return None
+
+    direct_results, _ = run_resilient_screenshot_batch(
+        [{"url_or_id": "97773", "output_dir": tmp_path, "platform": "qq", "platform_id": "97773"}],
+        capture_fn=_raise_import_error,
+        browser_factory=_NoopBrowser,
+        max_retries=2,
+        delay_s=0.1,
+    )
+    assert cap_calls == 1
+    assert sleep_calls == []
+    assert direct_results[0]["status"] == "SCREENSHOT_FAILED"
+    assert direct_results[0]["retryable"] is False
+    assert "screenshots" in direct_results[0]["error"]
+
+    orig_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        doctor_mod.importlib.util,
+        "find_spec",
+        lambda name: None if name == "websocket" else orig_find_spec(name),
+    )
+    diag = doctor_mod.run_doctor()
+    assert diag["ok"] is True
+    assert diag["optional_adapters"]["websocket"] is False
+    assert any("screenshots" in warning for warning in diag["warnings"])

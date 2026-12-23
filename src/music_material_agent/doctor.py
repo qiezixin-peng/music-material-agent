@@ -25,6 +25,7 @@ def run_doctor(paths: ProjectPaths | None = None) -> dict[str, Any]:
     optional = {
         "scrapling": importlib.util.find_spec("scrapling") is not None,
         "musicdl": importlib.util.find_spec("musicdl") is not None,
+        "websocket": importlib.util.find_spec("websocket") is not None,
     }
     binaries = {name: (find_media_binary(name) if name in {"ffmpeg", "ffprobe"} else shutil.which(name)) for name in ("ffmpeg", "ffprobe", "git", "uv")}
     helper_manifest_path = DEFAULT_SODA_HELPER.with_suffix(".build.json")
@@ -82,6 +83,10 @@ def run_doctor(paths: ProjectPaths | None = None) -> dict[str, Any]:
                 (not binaries["ffprobe"], "FFprobe is not available; audio inspection is disabled."),
                 (not optional["scrapling"], "Scrapling adapter is not installed yet."),
                 (not optional["musicdl"], "musicdl adapter is not installed yet."),
+                (
+                    not optional["websocket"],
+                    "websocket-client is not installed yet; CDP player screenshots require the screenshots extra.",
+                ),
                 (not DEFAULT_SODA_HELPER.is_file(), "Soda agent helper is not built; run scripts/build_soda_helper.ps1."),
                 (DEFAULT_SODA_HELPER.is_file() and not helper_verified, "Soda agent helper build manifest is missing or its SHA-256 does not match."),
             )
