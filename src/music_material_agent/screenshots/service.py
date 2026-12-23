@@ -228,6 +228,14 @@ def capture_player_screenshot(
             return _run(browser)
         with CdpBrowser() as owned_browser:
             return _run(owned_browser)
+    except ImportError as error:
+        return {
+            "status": "SCREENSHOT_FAILED",
+            "platform": resolved_platform,
+            "platform_id": platform_id,
+            "error": safe_error(error),
+            "retryable": False,
+        }
     except Exception as error:
         return {
             "status": "SCREENSHOT_FAILED",

@@ -17,7 +17,6 @@ dependencies = [
   "pillow>=11,<13",
   "pydantic>=2.10,<3",
   "uvicorn>=0.34,<1",
-  "websocket-client>=1.8,<2",
 ]
 
 [project.optional-dependencies]
@@ -26,6 +25,9 @@ adapters = [
 ]
 musicdl = [
   "musicdl==2.14.2",
+]
+screenshots = [
+  "websocket-client>=1.8,<2",
 ]
 dev = [
   "pytest>=8.3,<10",

@@ -9,10 +9,25 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
-import websocket
+
+if TYPE_CHECKING:
+    import websocket
+
+
+def _import_websocket() -> Any:
+    """Lazily import websocket-client with an actionable installation hint."""
+    try:
+        import websocket
+    except ImportError as error:
+        raise ImportError(
+            'websocket-client is required for CDP player screenshots; '
+            'install with `pip install "music-material-agent[screenshots]"` '
+            'or `uv sync --extra screenshots`.'
+        ) from error
+    return websocket
 
 
 def find_browser_executable() -> Path:
@@ -90,6 +105,7 @@ class CdpBrowser:
     def start(self) -> None:
         if self._ws is not None:
             return
+        ws_mod = _import_websocket()
         port = _free_localhost_port()
         if self._external_profile_dir is not None:
             self._external_profile_dir.mkdir(parents=True, exist_ok=True)
@@ -122,7 +138,7 @@ class CdpBrowser:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         ws_url = self._wait_for_page_ws(port)
-        self._ws = websocket.create_connection(ws_url, timeout=self.timeout_s, suppress_origin=True)
+        self._ws = ws_mod.create_connection(ws_url, timeout=self.timeout_s, suppress_origin=True)
         for domain in ("Page.enable", "Runtime.enable", "Network.enable"):
             self.send(domain)
 

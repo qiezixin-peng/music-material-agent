@@ -214,6 +214,15 @@ def run_resilient_screenshot_batch(
                         try:
                             browser = _open_browser(browser_factory)
                             captures_in_browser = 0
+                        except ImportError as exc:
+                            last_res = {
+                                "status": "SCREENSHOT_FAILED",
+                                "platform": task.get("platform"),
+                                "platform_id": task.get("platform_id"),
+                                "error": safe_error(exc),
+                                "retryable": False,
+                            }
+                            break
                         except Exception as exc:
                             last_res = {
                                 "status": "SCREENSHOT_FAILED",
@@ -244,7 +253,7 @@ def run_resilient_screenshot_batch(
                             reserved_paths=reserved_set,
                             reserved_lock=reserved_lock,
                         )
-                    except ValueError as exc:
+                    except (ValueError, ImportError) as exc:
                         deterministic_error = True
                         res = {
                             "status": "SCREENSHOT_FAILED",
